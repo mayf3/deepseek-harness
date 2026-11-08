@@ -39,12 +39,28 @@ function stubAgent(rawId: string, overrides: Partial<Agent> = {}): Agent {
 }
 
 describe('Inbox', () => {
-  it('rejects an invalid durable splice during reconstruction', () => {
+  it('re-anchors an un-durable pure-deletion splice during reconstruction (restart recovery #1386)', () => {
     const session = Session.create(SessionId('invalid-inbox-replay'))
     session.append('agent/inbox/spliced', {
       target: 'next-turn',
       start: 1,
       inserted: [],
+    })
+
+    // The deletion's precondition (a pending message) lived only in a dead
+    // process's memory, so cold replay re-anchors it instead of permanently
+    // rejecting every delivery to this agent. Nothing is re-delivered.
+    const inbox = new Inbox(session, { inserted: () => {}, discarded: () => {}, claimed: () => {} })
+    expect(inbox.nextTurn).toEqual([])
+    expect(inbox.hasPending).toBe(false)
+  })
+
+  it('still rejects an invalid splice carrying input during reconstruction', () => {
+    const session = Session.create(SessionId('invalid-inbox-replay-input'))
+    session.append('agent/inbox/spliced', {
+      target: 'next-turn',
+      start: 1,
+      inserted: [{ id: 'red-x', content: [{ type: 'text', text: 'x' }], source: { kind: 'user' } }],
     })
 
     expect(() => new Inbox(session, { inserted: () => {}, discarded: () => {}, claimed: () => {} }))

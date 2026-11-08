@@ -29,11 +29,23 @@ export class Inbox {
     private readonly session: Session,
     private readonly notifications: InboxNotifications,
   ) {
+    // Restart-recovery re-anchor (#1386): a durable pure deletion whose
+    // precondition lived only in a dead process's memory is a semantic no-op
+    // against the durable projection — nothing is re-delivered and no history
+    // is cleared. While no splice has been accepted yet, such a failure
+    // deterministically re-anchors cold replay; after the first accepted
+    // splice any failure still fails closed.
+    let acceptedSplice = false
     for (const event of session.events.slice(session.header.seedLength ?? 0)) {
       if (event.type !== 'agent/inbox/spliced') continue
       try {
         this.apply(event.data)
+        acceptedSplice = true
       } catch (error: unknown) {
+        const data = event.data as { inserted?: unknown[] } | undefined
+        const pureDeletionNoInput = Array.isArray(data?.inserted) && data.inserted.length === 0
+        const boundsPreconditionMissing = error instanceof Error && error.message === 'invalid inbox splice'
+        if (!acceptedSplice && pureDeletionNoInput && boundsPreconditionMissing) continue
         throw new Error(`invalid persisted inbox splice at session seq ${event.seq}`, { cause: error })
       }
     }
