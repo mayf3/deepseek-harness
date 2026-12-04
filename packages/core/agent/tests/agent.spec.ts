@@ -60,7 +60,7 @@ describe('Inbox', () => {
     session.append('agent/inbox/spliced', {
       target: 'next-turn',
       start: 1,
-      inserted: [{ id: 'red-x', content: [{ type: 'text', text: 'x' }], source: { kind: 'user' } }],
+      inserted: [createUserMessage({ content: [{ type: 'text', text: 'x' }], source: { kind: 'user' } })],
     })
 
     expect(() => new Inbox(session, { inserted: () => {}, discarded: () => {}, claimed: () => {} }))
