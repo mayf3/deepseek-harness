@@ -10,13 +10,13 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { connectHarness, measureBuild } from './client.mjs'
-import { binary, compare, decode, digest, hash, profile } from './wire.mjs'
+import { binary, compare, decode, digest, hash, issuanceWindow, profile } from './wire.mjs'
 
 const coreRoot = realpathSync(process.env.WTI_CORE_ROOT)
 const fromCore = name => import(join(coreRoot, 'packages/broker/src/capabilities/workflow/trace-wire', name + '.js'))
 const { createSigner, verifyWithKey } = await fromCore('trust')
 const { requestFor, validatePage, pageRange, validateVector } = await fromCore('protocol')
-const { hash: coreHash } = await fromCore('wire')
+const { hash: coreHash, withinWindow } = await fromCore('wire')
 const { inlineBytes, objectVerifier } = await import(join(coreRoot, 'packages/execution-history/src/workflow-trace-reader/content.js'))
 
 test('control values reject lossy or ambiguous bytes', () => {
@@ -26,6 +26,26 @@ test('control values reject lossy or ambiguous bytes', () => {
   assert.throws(() => binary('YQ=='))
   const value = { '𐀀': 'é', '�': 'a', n: 1, data: [false, true, null] }
   assert.equal(hash(value), coreHash(value))
+})
+
+test('handoffs and candidates keep the same 60 s bound across a clock tick', t => {
+  const start = 1754000000000
+  let now = start
+  t.mock.method(Date, 'now', () => now++)
+  const full = issuanceWindow(String(start + 120000))
+  assert.deepEqual(full, { issuedAt: String(start), expiresAt: String(start + 60000) })
+  assert.equal(now, start + 1)
+  withinWindow(full, now)
+  withinWindow(full, start + 59999)
+  assert.throws(() => withinWindow(full, start + 60000))
+  assert.throws(() => withinWindow({ ...full, expiresAt: String(start + 60001) }, now))
+  const bounded = issuanceWindow(String(start + 10))
+  assert.deepEqual(bounded, { issuedAt: String(start + 1), expiresAt: String(start + 10) })
+  withinWindow(bounded, start + 9)
+  assert.throws(() => withinWindow(bounded, start + 10))
+  assert.throws(() => issuanceWindow(String(now)), /EXPIRED/)
+  assert.throws(() => issuanceWindow(String(start)), /EXPIRED/)
+  assert.throws(() => issuanceWindow('not-a-time'), /EXPIRED/)
 })
 
 async function trial(t, fault = '', large = false) {
@@ -94,6 +114,7 @@ async function trial(t, fault = '', large = false) {
   })
   const client = connectHarness({ child, broker: async ({ agentId, turnExecutionId, callId, params, handoff }) => {
     const body = verifyWithKey(handoff, 'HANDOFF', keys.HANDOFF)
+    withinWindow(body, Date.now())
     assert.equal(body.inputDigest, coreHash({ agentId, turnExecutionId, callId, params }))
     assert.equal(params.operation, 'transition')
     assert.deepEqual(params.args, transitions[index])

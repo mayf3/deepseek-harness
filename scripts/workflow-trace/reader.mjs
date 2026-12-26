@@ -2,8 +2,8 @@
 import { randomUUID } from 'node:crypto'
 import { pageBudget, wireEvent } from './evidence.mjs'
 import {
-  compare, distinct, encode, equal, fields, fresh, hash, isDigest, isId, live, ordinal, policy,
-  profile, requireFact, text, timestamp, verified,
+  compare, distinct, encode, equal, fields, fresh, hash, isDigest, isId, issuanceWindow, live,
+  ordinal, policy, profile, requireFact, text, verified,
 } from './wire.mjs'
 
 const sourceId = 'harness'
@@ -89,13 +89,11 @@ function freeze(owner, request, scopeDigest, checkpointDigest, previousSealDiges
   const partitions = streams.map(stream => paginate(stream, sourceSnapshotId, pages, previousSealDigest))
   const closure = { protectedFromStart: true, admissionClosed: true, drained: true, fenced: true, checkpointDigest }
   const manifest = { catalog, partitions, obligations, closure, gaps: [] }
-  const issuedAt = timestamp()
-  const expiresAt = String(Math.min(Number(issuedAt) + 60000, Number(config.expiresAt)))
   const candidate = owner.signer.issue('CANDIDATE', {
     wireProfile: profile, sourceId, sourceSnapshotId, barrierId, roots: [root], domainId,
     mode: args.mode, view: request.context.view, purpose: request.context.purpose, policyVersion: policy,
     catalogDigest: hash(catalog), manifestDigest: hash(manifest), cutDigest: hash([partitions, obligations, closure]),
-    scopeDigest, closed: true, issuedAt, expiresAt,
+    scopeDigest, closed: true, ...issuanceWindow(config.expiresAt),
   })
   const allowed = new Set(partitions.map(p => p.cursor))
   return { candidate, manifest, pages, allowed, read: new Set(), input: hash(args) }

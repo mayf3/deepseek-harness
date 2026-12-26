@@ -63,6 +63,14 @@ export function binary(raw) {
   return data
 }
 
+// Derive the exclusive bound from the exact time carried on the wire.
+export function issuanceWindow(until) {
+  const issuedAt = timestamp()
+  requireFact(ordinal(until) && Number.isSafeInteger(Number(until)) && Number(until) > Number(issuedAt), 'EXPIRED')
+  const expiresAt = String(Math.min(Number(issuedAt) + 60000, Number(until)))
+  return { issuedAt, expiresAt }
+}
+
 export function live(until) {
   requireFact(ordinal(until) && Number.isSafeInteger(Number(until)) && Number(until) > Date.now(), 'EXPIRED')
 }
