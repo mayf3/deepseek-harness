@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/proposed/architecture/2026-12-26-workflow-trace-capture.md
-2026-12-26-workflow-trace-capture.md: 61152b48512ce776269eb10380101fd13012f29f
-2026-12-26-workflow-trace-capture.zh.md: f59670a3b1ce239a5b5d4d22f16da33f54b2d7ee
+2026-12-26-workflow-trace-capture.md: 5932a29efa09d57f0f3f14d68e2fde70cbdc0c0b
+2026-12-26-workflow-trace-capture.zh.md: 64e5b91977563c9347cf9ed29963500e03c61fed
