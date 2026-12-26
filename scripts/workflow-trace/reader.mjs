@@ -16,7 +16,7 @@ const methods = {
   release: 'sourceSnapshotId holdId outcome',
 }
 
-function paginate(stream, sourceSnapshotId, pages) {
+function paginate(stream, sourceSnapshotId, pages, previousSealDigest) {
   function register(cursor, partition, index, items, nextCursor) {
     requireFact(!pages.has(cursor))
     const body = {
@@ -61,14 +61,13 @@ function paginate(stream, sourceSnapshotId, pages) {
   const count = String(events.length)
   return {
     streamId: stream.streamId, writerEpoch: '1', firstSeq: '1', lastSeq: count, count, cursor: first,
-    membersDigest: hash(events.map(event => [event.eventKey, hash(event)])), previousSealDigest: null,
+    membersDigest: hash(events.map(event => [event.eventKey, hash(event)])), previousSealDigest,
   }
 }
 
-function freeze(owner, request, scopeDigest) {
+function freeze(owner, request, scopeDigest, checkpointDigest, previousSealDigest) {
   const { config, catalog, streams } = owner
   const { args, barrierId } = request
-  const { checkpointDigest } = owner.verify()
   const { root, domainId } = config
   requireFact(args.workflowInstanceId === root[2] && args.rootRevision === root[3] && args.mode === 'FINAL'
     && Array.isArray(args.upstream) && distinct(args.upstream) && args.upstream.every(isDigest))
@@ -85,7 +84,7 @@ function freeze(owner, request, scopeDigest) {
       && equal(sent.handoff.body.senderKey, sent.eventKey))
     obligations.push({ launchId: sent.handoff.body.launchId, from: [root, sent.eventKey], to: null, status: 'SETTLED' })
   }
-  const partitions = streams.map(stream => paginate(stream, sourceSnapshotId, pages))
+  const partitions = streams.map(stream => paginate(stream, sourceSnapshotId, pages, previousSealDigest))
   const closure = { protectedFromStart: true, admissionClosed: true, drained: true, fenced: true, checkpointDigest }
   const manifest = { catalog, partitions, obligations, closure, gaps: [] }
   const issuedAt = timestamp()
@@ -100,7 +99,7 @@ function freeze(owner, request, scopeDigest) {
   return { candidate, manifest, pages, allowed, read: new Set(), input: hash(args) }
 }
 
-function seal(owner, cut, args) {
+function seal(owner, cut, args, history) {
   const { candidate } = cut
   const c = candidate.body
   const { vector, barrierVectorDigest, closureDigest } = args
@@ -113,10 +112,27 @@ function seal(owner, cut, args) {
   requireFact(rows.every((r, i) => Array.isArray(r) && r.length === 3 && r[0] === participants[i] && text(r[1]) && isDigest(r[2]))
     && equal(rows, [...rows].sort(compare)) && distinct(rows.map(r => r[1])) && equal(rows[1], member))
   const proof = { candidate, localProofDigest: hash(candidate), barrierVectorDigest, closureDigest }
-  if (cut.seal) requireFact(equal(cut.seal.body, proof))
-  else {
-    owner.audit.commit({ kind: 'SEAL', sourceSnapshotId: c.sourceSnapshotId, barrierVectorDigest, closureDigest })
-    cut.seal = owner.signer.issue('SEAL', proof)
+  const prior = history.seals.get(c.barrierId)
+  if (prior) {
+    requireFact(equal(prior.body, proof) && equal(cut.seal, prior))
+    return { seal: prior }
+  }
+  const { manifest } = cut
+  requireFact(!cut.seal && manifest.partitions.length === owner.streams.length
+    && manifest.partitions.every(p => p.previousSealDigest === history.head), 'STALE_PREDECESSOR')
+  // One synchronous writer. Do not publish a signature until its durable
+  // predecessor and every partition have been checked again from custody.
+  try {
+    const value = owner.signer.issue('SEAL', proof)
+    const sealDigest = hash(value)
+    owner.custody.commit({ seal: value, sealDigest, manifest })
+    requireFact(owner.verify().history.head === sealDigest)
+    owner.audit.commit({ kind: 'SEAL', sourceSnapshotId: c.sourceSnapshotId, barrierVectorDigest,
+      closureDigest, previousSealDigest: history.head, sealDigest })
+    cut.seal = value
+  } catch (error) {
+    owner.state = 'FAULT'
+    throw error
   }
   return { seal: cut.seal }
 }
@@ -188,10 +204,11 @@ export class Reader {
       requireFact(action === 'release' && held.candidate.body.barrierId === barrierId)
     }
     const scopeDigest = hash(scope)
+    const { result: census, history } = owner.verify()
     let cut = this.#cuts.get(barrierId)
     if (!cut) {
       requireFact(action === 'openInstanceSnapshot' && this.#cuts.size < 16)
-      cut = freeze(owner, body, scopeDigest)
+      cut = freeze(owner, body, scopeDigest, census.checkpointDigest, history.head)
       this.#cuts.set(barrierId, cut)
     }
     const { candidate, manifest } = cut
@@ -199,7 +216,8 @@ export class Reader {
     live(expiresAt)
     requireFact(candidate.body.scopeDigest === scopeDigest)
     if (action !== 'openInstanceSnapshot') requireFact(args.sourceSnapshotId === sourceSnapshotId)
-    owner.verify()
+    requireFact(manifest.closure.checkpointDigest === census.checkpointDigest)
+    if (cut.seal) requireFact(equal(cut.seal, history.seals.get(barrierId)))
     owner.audit.read()
     const audit = { action, requestId, sourceSnapshotId, releaseId, scopeDigest, requestDigest: hash(input) }
     owner.audit.commit({ ...audit, kind: 'ADMIT', argsDigest: hash(args) })
@@ -218,7 +236,7 @@ export class Reader {
       }
       cut.read.add(args.cursor)
       result = page
-    } else if (action === 'seal') result = seal(owner, cut, args)
+    } else if (action === 'seal') result = seal(owner, cut, args, history)
     else if (action === 'hold') result = hold(owner, cut, args, body)
     else {
       const { holdId, outcome } = args

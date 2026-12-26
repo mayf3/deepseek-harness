@@ -8,7 +8,8 @@ import { fixtures, measureBuild } from './installation.mjs'
 import { dispatch } from './execute.mjs'
 import { Reader } from './reader.mjs'
 import {
-  checkKey, digest, distinct, equal, fields, hash, isId, issuer, live, ordinal, policy, requireFact, text,
+  checkKey, digest, distinct, equal, fields, hash, isDigest, isId, issuer, live, ordinal, policy, profile,
+  requireFact, text, verified,
 } from './wire.mjs'
 
 process.umask(0o077)
@@ -55,7 +56,7 @@ const stop = () => {
   if (owner.state === 'CLOSED') return
   owner.abort.abort()
   owner.state = 'CLOSED'
-  for (const record of [...(owner.streams ?? []).map(s => s.log), owner.control, owner.custody, owner.audit]) {
+  for (const record of [...(owner.streams ?? []).flatMap(s => [s.log, s.transport]), owner.control, owner.custody, owner.audit]) {
     record?.close()
   }
 }
@@ -73,6 +74,10 @@ function start(cfg) {
   owner.config = config
   owner.keys = keys
   owner.signer = issuer()
+  owner.custodyKeys = Object.fromEntries(['SEAL', 'CANDIDATE'].map(kind => {
+    const key = owner.signer.keys[kind]
+    return [kind, { id: key.id, publicKey: checkKey(key, []) }]
+  }))
   owner.control = new Journal(join(store, 'control.ndjson'))
   owner.custody = new Journal(join(store, 'checkpoint.ndjson'))
   owner.audit = new Journal(join(store, 'audit.ndjson'))
@@ -147,13 +152,47 @@ function drain() {
   return { checkpointDigest }
 }
 
+// The first record fixes execution. Later records prove releases of that same
+// immutable prefix without adding reader activity to the execution digest.
+function historyOf({ checkpointDigest, streams }) {
+  const [checkpoint, ...records] = owner.custody.read()
+  requireFact(equal(checkpoint, { checkpointDigest }))
+  const seals = new Map()
+  let head = null
+  for (const record of records) {
+    const { seal, sealDigest, manifest } = fields(record, 'seal sealDigest manifest')
+    const proof = verified(seal, 'SEAL', owner.custodyKeys.SEAL)
+    const cut = verified(proof.candidate, 'CANDIDATE', owner.custodyKeys.CANDIDATE)
+    const { partitions, obligations, closure } = manifest
+    requireFact(hash(seal) === sealDigest && proof.localProofDigest === hash(proof.candidate)
+      && isDigest(proof.barrierVectorDigest) && isDigest(proof.closureDigest)
+      && cut.wireProfile === profile && cut.sourceId === 'harness' && cut.domainId === owner.config.domainId
+      && equal(cut.roots, [owner.config.root]) && cut.closed && cut.mode === 'FINAL' && !seals.has(cut.barrierId)
+      && cut.catalogDigest === hash(owner.catalog) && equal(manifest.catalog, owner.catalog)
+      && cut.manifestDigest === hash(manifest) && cut.cutDigest === hash([partitions, obligations, closure])
+      && closure.checkpointDigest === checkpointDigest && !manifest.gaps.length && partitions.length === streams.length)
+    for (const [i, part] of partitions.entries()) {
+      const { streamId, writerEpoch } = owner.catalog.producers[i]
+      requireFact(part.streamId === streamId && part.writerEpoch === writerEpoch && streams[i].streamId === streamId
+        && part.firstSeq === '1' && part.lastSeq === part.count && part.count === String(streams[i].objects.length)
+        && part.membersDigest === streams[i].censusDigest && part.previousSealDigest === head)
+    }
+    seals.set(cut.barrierId, seal)
+    head = sealDigest
+  }
+  return { seals, head }
+}
+
 function verify() {
   requireFact(owner.state === 'FENCED')
   live(owner.config.expiresAt)
-  const result = census()
-  const checkpoints = owner.custody.read()
-  requireFact(checkpoints.length === 1 && checkpoints[0].checkpointDigest === result.checkpointDigest)
-  return result
+  try {
+    const result = census()
+    return { result, history: historyOf(result) }
+  } catch (error) {
+    owner.state = 'FAULT'
+    throw error
+  }
 }
 
 const peer = channel(inherited(), {
@@ -163,7 +202,7 @@ const peer = channel(inherited(), {
   verify(inspection, onSend) {
     requireFact(owner.state === 'FENCED' && isId(inspection) && owner.inspection === inspection)
     owner.inspection = null
-    const result = verify()
+    const { result } = verify()
     const record = { releaseId: randomUUID(), bind: hash(owner.config.context), digest: hash(result) }
     owner.audit.commit({ ...record, kind: 'INSPECTION_ADMIT' })
     owner.inspecting = true

@@ -265,8 +265,10 @@ export class Stream {
     requireFact(equal(actual, observations), 'TRANSPORT_MISMATCH')
     verifyNative(this.#rows, events)
     const closed = events.filter(e => e.kind === 'SESSION' && e.stage === 'CLOSE')
-    requireFact(closed.length === 1 && this.process && equal(
-      decode(rawObject(closed[0].objects[0])).process, this.process))
+    const reply = this.#rows.findLast(e => e.type === 'assistant/message').data.message.content.map(b => b.text).join('')
+    requireFact(closed.length === 1 && this.process && equal(decode(rawObject(closed[0].objects[0])), {
+      exitCode: 0, signal: null, process: this.process, replyDigest: digest(Buffer.from(reply)),
+    }))
     return {
       ...this.process, sessionSha256: digest(raw), rows, objects,
       ledgerDigest: hash(events.map(event => [event.eventKey, hash(event)])),

@@ -44,6 +44,8 @@ Writer epoch and source sequence start at one. Each event owns one `CONTROLLED` 
 
 The [owner journal](../../../../scripts/workflow-trace/evidence.mjs) stores independent transport digests and session prefix receipts. The [private reader](../../../../scripts/workflow-trace/reader.mjs) pairs each issued candidate with one vector. Core verifies counterpart receipts and the global closure. The source never promotes a local seal to an end-to-end receipt.
 
+The first custody record fixes the execution checkpoint. Each subsequent record preserves the complete signed `SEAL` and its manifest before release. Every partition in this single-root, single-epoch deployment starts with `previousSealDigest=null`. Later snapshots cite the WTI/1 digest of the most recent signed seal. The owner verifies the chain against the frozen census on every request. Once a competing snapshot signs, a stale candidate must reopen under a new barrier. An authorized replay of an identical proof returns the stored seal without advancing the chain. A missing or conflicting custody record stops further release.
+
 ### Source baseline
 
 At `fork/master` revision `0a9bc91e9465e3d31944bb13771530d02b5cd89e`, unlike `514ab7b002`, the [loop](../../../../packages/core/agent-loop/src/agent.ts) runs `agent/pre-request` before deriving messages on each attempt and emits `agent/cancel-requested`. [Pressure compaction](../../../../packages/compaction/compaction-basic/src/index.ts) can run there. The [tool registry](../../../../packages/core/tools/src/index.ts) also enforces the [trusted native policy](../../implemented/feature/2026-10-28-trusted-native-tool-policy.md). A cancellation request alone cannot settle a call.

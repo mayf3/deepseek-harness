@@ -44,6 +44,8 @@ Status: proposed
 
 [来源日志](../../../../scripts/workflow-trace/evidence.mjs) 保存独立的传输摘要和会话前缀回执。[私有读取器](../../../../scripts/workflow-trace/reader.mjs) 为同一份候选绑定唯一向量。对端回执和全局闭包由 Core 复核。来源不能将本地封印视作端到端签收。
 
+首条保管记录固定执行检查点。后续记录在放行前保存完整的已签 `SEAL` 和对应清单。单根、单任期部署中，每个分区的 `previousSealDigest` 首次均为 null，后续快照引用最近一次已签封印的 WTI/1 摘要。来源进程在每次请求时对照冻结清册核验封印链。并发快照中一份签出后，前驱过时的候选必须更换屏障重新打开。经授权重取完全相同的证明只返回已存封印，链头保持不变。保管记录缺失或冲突即停止放行。
+
 ### 源码基线
 
 对比 `514ab7b002`，`fork/master` 的 `0a9bc91e9465e3d31944bb13771530d02b5cd89e` 中，[agent loop（智能体循环）](../../../../packages/core/agent-loop/src/agent.ts)在每次尝试推导消息前执行 `agent/pre-request`，并发出 `agent/cancel-requested`。[上下文压力触发的压缩](../../../../packages/compaction/compaction-basic/src/index.ts)可在请求前执行。[工具注册表](../../../../packages/core/tools/src/index.ts)还强制执行[可信原生工具策略](../../implemented/feature/2026-10-28-trusted-native-tool-policy.md)。单凭取消请求无法判定调用结局。
