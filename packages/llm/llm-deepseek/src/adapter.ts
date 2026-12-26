@@ -78,6 +78,8 @@ export interface DeepSeekConnectionOptions {
 
 /** Constructor options for {@link DeepSeekAdapter}: the operation-local resolution hooks the plugin owns. */
 export interface DeepSeekAdapterOptions {
+  /** Trusted host transport receiving the serialized request and authorization headers. Never configurable by the model. */
+  transport?: typeof fetch
   /** Current validated connection facts; called once per operation. */
   options: () => DeepSeekConnectionOptions
   /**
@@ -338,7 +340,8 @@ export class DeepSeekAdapter extends LlmAdapter {
     // outweighs its additional runtime dependencies.
     let response: Response
     try {
-      response = await fetch(`${connection.baseURL}/chat/completions`, {
+      const transport = this.config.transport ?? fetch
+      response = await transport(`${connection.baseURL}/chat/completions`, {
         method: 'POST',
         headers,
         body: payload,

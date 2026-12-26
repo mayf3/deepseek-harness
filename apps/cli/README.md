@@ -45,3 +45,5 @@ The [CLI behavior reference](reference/README.md) owns exact layer precedence, f
 ## Development
 
 Production runs require built package and frontend artifacts. From the repository root, run `pnpm run build` separately, then use `pnpm dsh <args...>` to run the TypeScript entry and forward every argument; the [source-execution reference](reference/README.md#source-execution) owns the module-resolution contract.
+
+The [private workflow trace entry](private/workflow-trace/cli.mjs) is built separately with `node scripts/workflow-trace/build.mjs` after the workspace build. A supervised owner starts it on inherited descriptor 3. It exposes no profile option, installed command or public listener. Run `WTI_CORE_ROOT=/absolute/path/to/paired-core bash scripts/workflow-trace/paired-check.sh` against the paired Core checkout with OpenSSL available. The [capture proposal](../../.agents/notes/proposed/architecture/2026-12-26-workflow-trace-capture.md) describes the private route and excluded cases.

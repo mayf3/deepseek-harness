@@ -4,6 +4,8 @@ English | [中文](README.zh.md)
 
 DeepSeek chat-completions adapter for the harness LLM seam: direct `fetch` + SSE (framed by `eventsource-parser`) translating the official wire format (source of truth: the API docs — guides/thinking_mode, guides/tool_calls, api/create-chat-completion) into the `StreamChunk` protocol.
 
+A programmatic host can supply a fetch-compatible `DeepSeekAdapterOptions.transport`. It receives the final serialized body, the abort signal and sensitive authorization headers. Only a trusted host may install it. Transport errors propagate through the adapter without falling back to another sender. Default plugin composition uses the runtime fetch implementation.
+
 A second, library-backed implementation of the same seam exists in `@deepseek-ai/dsh-llm-pi-ai`. This package owns the `deepseek-official` provider route — deliberately distinct from pi-ai's catalog name `deepseek`, so one composition can mount both DeepSeek paths side by side; registering another adapter for `deepseek-official` itself still throws `LlmError('DUPLICATE_ADAPTER')`.
 
 The package root exposes the Cordis plugin contract and `DeepSeekAdapter`; wire serialization, SSE parsing, and chunk translation helpers are not part of that root contract.
