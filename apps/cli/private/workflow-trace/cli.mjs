@@ -1,4 +1,4 @@
-/** Single-prompt, inherited-descriptor CLI. It never loads a profile, user configuration or overlay. */
+/** One live main session. A registered read-only first turn may wait for one independently admitted continuation. */
 import { randomUUID } from 'node:crypto'
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -10,11 +10,20 @@ const provider = 'deepseek-official'
 const toolName = 'workflow_execute'
 let started = false
 let finished = false
+let continueMain
 const control = channel(inherited(), {
   async run(config) {
     requireFact(!started)
     started = true
     const result = await execute(config)
+    finished = !continueMain
+    return result
+  },
+  async resume(input) {
+    requireFact(started && !finished && continueMain)
+    const resume = continueMain
+    continueMain = undefined
+    const result = await resume(input)
     finished = true
     return result
   },
@@ -22,7 +31,10 @@ const control = channel(inherited(), {
 process.umask(0o077)
 
 async function execute(config) {
-  const { coreRoot, deps, agentId, params, transition, model, baseURL, sessionRoot, assignment } = config
+  const { coreRoot, deps, agentId, transition, model, baseURL, sessionRoot, assignment } = config
+  let params = config.params
+  let turn = 1
+  const deferred = () => config.defer && turn === 1
   requireFact(process.env.DSH_AGENT_ID === agentId && process.cwd() === params.cwd && params.sessionId === 'main')
   requireFact(assignment.agentId === agentId && assignment.processGeneration === '1')
   const worker = { ...assignment, pid: process.pid, ownerPid: process.ppid }
@@ -85,7 +97,7 @@ async function execute(config) {
     expectBound()
   }
 
-  // A single native session, one next-turn insertion and its claim.
+  // A single native session, one insertion and claim for each admitted turn.
   // Contained observers poison the generation. Serial gates veto its use.
   let mutations = 0
   ctx.on('session/created', subject => {
@@ -101,9 +113,9 @@ async function execute(config) {
       || (mutations === 1 && (removedCount || inserted.length !== 1 || inserted[0].id !== receipt.messageId))
       || (mutations === 2 && (removedCount !== 1 || inserted.length))) invalid = true
   })
-  ctx.on('agent/pre-step', async ({ agent, messages, turn, step }, next) => {
+  ctx.on('agent/pre-step', async ({ agent, messages, turn: currentTurn, step }, next) => {
     expectBound()
-    requireFact(agent.session === admittedSession && mutations === 2 && turn === 1 &&
+    requireFact(agent.session === admittedSession && mutations === 2 && currentTurn === turn &&
       ((step === 1 && messages.length === 1 && messages[0].id === minted.id) || (step === 2 && !messages.length)))
     return next()
   })
@@ -162,7 +174,7 @@ async function execute(config) {
       ...definition,
       async execute(args, exec) {
         expectBound()
-        requireFact(!pending && !toolUsed && exec.name === toolName && exec.agent?.session === session
+        requireFact(!deferred() && !pending && !toolUsed && exec.name === toolName && exec.agent?.session === session
           && equal(args, { operation: 'transition', ...transition }))
         pending = exec.callId
         toolUsed = true
@@ -182,7 +194,7 @@ async function execute(config) {
       inner.on('tools/pre-execute', async (exec, next) => {
         await flush()
         const decision = await next()
-        const allowed = decision.kind === 'allow' && !toolUsed && exec.name === toolName
+        const allowed = decision.kind === 'allow' && !deferred() && !toolUsed && exec.name === toolName
           && exec.agent?.session === session && equal(exec.arguments, { operation: 'transition', ...transition })
         await control.call('policy', { callId: exec.callId, allowed })
         requireFact(allowed)
@@ -217,21 +229,54 @@ async function execute(config) {
     const { agent } = handle
     session = agent.session
     requireFact(admittedSession === session && session.id === 'main' && session.header.cwd === settings.cwd)
-    const actualReceipt = await seam.prompt('main', params.contentBlocks, params.cwd, params.messageOrigin)
-    requireFact(minted && actualReceipt.messageId === receipt.messageId)
-    await agent.whenIdle()
-    await flush()
-    const tail = session.events.at(-1)
-    requireFact(tail?.type === 'turn/end' && tail.data.reason.kind === 'completed' && toolUsed)
-    const message = session.events.findLast(e => e.type === 'assistant/message')?.data.message
-    const reply = message.content.map(block => {
-      requireFact(block.type === 'text')
-      return block.text
-    }).join('')
-    requireFact(reply.length > 0)
-    return { messageId: receipt.messageId, reply }
+    const runTurn = async () => {
+      const seq = session.seq
+      const actualReceipt = await seam.prompt('main', params.contentBlocks, params.cwd, params.messageOrigin)
+      requireFact(minted && actualReceipt.messageId === receipt.messageId)
+      await agent.whenIdle()
+      await flush()
+      const tail = session.events.at(-1)
+      requireFact(tail?.type === 'turn/end' && tail.data.reason.kind === 'completed' && tail.data.turn === turn
+        && mutations === 2 && !pending && toolUsed === !deferred())
+      const last = session.events.findLast(e => e.type === 'assistant/message')
+      requireFact(last.seq >= seq && last.data.turn === turn)
+      const reply = last.data.message.content.map(block => {
+        requireFact(block.type === 'text')
+        return block.text
+      }).join('')
+      requireFact(reply.length > 0)
+      return { messageId: receipt.messageId, reply }
+    }
+    const result = await runTurn()
+    if (deferred()) {
+      const through = session.seq
+      continueMain = async next => {
+        try {
+          expectBound()
+          fields(next, 'agentId params transition')
+          const before = params.messageOrigin
+          const after = next.params.messageOrigin
+          requireFact(next.agentId === agentId && equal(transition, next.transition) && !toolUsed && !pending
+            && session === admittedSession && session.seq === through && next.params.sessionId === 'main'
+            && next.params.cwd === settings.cwd && next.params.turnExecutionId !== params.turnExecutionId
+            && before.nodeVisitId === after.nodeVisitId && before.workflowInstanceId === after.workflowInstanceId
+            && before.attemptId !== after.attemptId)
+          params = next.params
+          turn++
+          receipt = minted = undefined
+          mutations = 0
+          return await runTurn()
+        } finally {
+          disposing = true
+          await ctx.fiber.dispose()
+        }
+      }
+    }
+    return result
   } finally {
-    disposing = true
-    await ctx.fiber.dispose()
+    if (!continueMain) {
+      disposing = true
+      await ctx.fiber.dispose()
+    }
   }
 }

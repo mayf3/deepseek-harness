@@ -17,7 +17,7 @@ const configKeys = 'root domainId coreRoot buildDigest store agents model baseUR
 const grantKeys = 'tenantId environmentId actorPrincipalId clientId sourceClientId agentId recipient channelId purpose runId view authEpoch'
 
 function install(cfg) {
-  fields(cfg, configKeys)
+  fields(cfg, configKeys + (cfg.continuation === 'WEC1-004' ? ' continuation' : ''))
   const { root, domainId, agents, context, model, modelKey, baseURL, coreRoot, expiresAt, coreKeys, store } = cfg
   live(expiresAt)
   requireFact(Array.isArray(root) && root.length === 4 && root.every(text) && isId(root[2]) && ordinal(root[3])
@@ -52,10 +52,11 @@ function install(cfg) {
 }
 
 const owner = { state: 'COLD', used: new Set(), abort: new AbortController(), active: () => peer.active() }
-const stop = () => {
+const stop = async () => {
   if (owner.state === 'CLOSED') return
   owner.abort.abort()
   owner.state = 'CLOSED'
+  await owner.parked?.session.stop()
   for (const record of [...(owner.streams ?? []).flatMap(s => [s.log, s.transport]), owner.control, owner.custody, owner.audit]) {
     record?.close()
   }
@@ -111,7 +112,7 @@ async function prompt(input) {
   owner.state = 'RUNNING'
   try {
     const result = await dispatch(owner, input, owner.streams[owner.index])
-    owner.index++
+    if (!owner.parked) owner.index++
     owner.state = 'OPEN'
     return result
   } catch (error) {
@@ -127,17 +128,28 @@ function census() {
   const control = owner.control.read()
   requireFact(owner.config.buildDigest === measureBuild(owner.config.coreRoot))
   const [open] = control
-  requireFact(control.length === 1 + 6 * owner.streams.length && open.kind === 'OPEN'
+  const extra = owner.config.continuation ? 3 : 0
+  requireFact(control.length === 1 + 6 * owner.streams.length + extra && open.kind === 'OPEN'
     && open.ownerGeneration === owner.ownerGeneration && open.ownerPid === process.pid
     && equal(open.workers, owner.streams.map(s => s.worker)))
   const streams = owner.streams.map((s, index) => {
     const rows = control.filter(row => row.streamId === s.streamId)
     const snapshot = s.verify()
-    requireFact(rows.map(row => row.kind).join(',') === 'RESERVED,SPAWNED,READY,MINT,EXITED,CLOSED'
-      && rows[0] === control[1 + index * 6] && equal(rows[0].worker, open.workers[index])
-      && [1, 2, 4].every(i => equal(rows[i].worker, s.process))
+    const expected = s.continuation
+      ? 'RESERVED,SPAWNED,READY,MINT,IDLE,RESERVED,MINT,EXITED,CLOSED'
+      : 'RESERVED,SPAWNED,READY,MINT,EXITED,CLOSED'
+    const offset = 1 + index * 6 + (index ? extra : 0)
+    requireFact(rows.map(row => row.kind).join(',') === expected
+      && rows.every((row, i) => row === control[offset + i]) && equal(rows[0].worker, open.workers[index])
+      && [rows[1], rows[2], rows.at(-2)].every(row => equal(row.worker, s.process))
       && equal(s.process, { ...rows[0].worker, pid: snapshot.pid, ownerPid: process.pid, ownerGeneration: open.ownerGeneration })
-      && rows[4].exitCode === 0 && rows[4].signal === null && rows.at(-1).digest === hash(snapshot))
+      && rows.at(-2).exitCode === 0 && rows.at(-2).signal === null && rows.at(-1).digest === hash(snapshot))
+    const received = s.log.read().filter(e => e.kind === 'TRANSFER' && e.stage === 'RECEIVE')
+    requireFact(equal(received.map(e => e.handoff), rows.filter(r => r.kind === 'RESERVED').map(r => r.handoff))
+      && equal(received.map(e => e.native.messageId), rows.filter(r => r.kind === 'MINT').map(r => r.messageId)))
+    if (s.continuation) requireFact(equal(rows[4].worker, s.process) && equal(rows[5].worker, s.worker)
+      && rows[4].messageId === rows[3].messageId && rows[4].messageId !== rows[6].messageId
+      && equal(rows[4].prefix, s.idlePrefix))
     return snapshot
   })
   return { streams, checkpointDigest: hash([owner.catalog, control, streams]) }
@@ -221,13 +233,13 @@ const peer = channel(inherited(), {
     requireFact(!owner.inspecting)
     return owner.reader.request(input, guard)
   },
-  close() {
+  async close() {
     requireFact(owner.state !== 'RUNNING')
     owner.reader?.shutdown()
-    stop()
+    await stop()
     return true
   },
 }, () => {
   owner.reader?.shutdown()
-  stop()
+  void stop()
 })

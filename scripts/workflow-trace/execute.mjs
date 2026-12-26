@@ -1,8 +1,7 @@
 /** Protected call coordinator. Only committed native prefixes can advance an effect. */
-import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { channel } from './ipc.mjs'
-import { dependencies, measureBuild, workerPath } from './installation.mjs'
+import { dependencies, measureBuild } from './installation.mjs'
+import { workerSession } from './worker.mjs'
 import { inspect, model } from './transport.mjs'
 import {
   binary, digest, encode, equal, fields, fresh, hash, isDigest, isId, live, profile,
@@ -40,6 +39,10 @@ function validateInput(owner, item, stream) {
     && fields(params.contentBlocks[0], 'type text').type === 'text' && text(params.contentBlocks[0].text)
     && origin.kind === workflow && origin.workflowInstanceId === root[2] && isId(origin.nodeVisitId)
     && /^wfeat-[a-f0-9]{24}$/.test(origin.attemptId))
+  if (stream.continuation) {
+    const key = origin.nodeVisitId + (owner.parked ? '#gen2' : '')
+    requireFact(body.operationId === origin.attemptId && origin.attemptId === 'wfeat-' + digest(Buffer.from(key)).slice(0, 24))
+  }
   fields(transition, 'workflowInstanceId transitionDefinitionId expectedWorkflowStateVersion submissionPayload')
   requireFact(transition.workflowInstanceId === root[2] && isId(transition.transitionDefinitionId)
     && Number.isSafeInteger(transition.expectedWorkflowStateVersion) && transition.expectedWorkflowStateVersion > 0
@@ -59,7 +62,20 @@ class Run {
     this.stream = stream
     this.input = input
     this.params = input.params
-    this.phase = 'RESERVED'
+    const previous = owner.parked?.input
+    this.defer = stream.continuation && !previous
+    this.offset = stream.events.length
+    if (previous) {
+      const before = previous.params.messageOrigin
+      const after = input.params.messageOrigin
+      requireFact(stream.continuation && this.offset > 0 && previous.agentId === input.agentId
+        && before.workflowInstanceId === after.workflowInstanceId && before.nodeVisitId === after.nodeVisitId
+        && before.attemptId !== after.attemptId && previous.params.turnExecutionId !== input.params.turnExecutionId
+        && equal(previous.transition, input.transition) && previous.params.cwd === input.params.cwd
+        && stream.events.at(-1).type === 'turn/end' && stream.events.at(-1).data.turn === 1)
+      stream.nextTurn()
+    } else requireFact(!this.offset)
+    this.phase = previous ? 'READY' : 'RESERVED'
     this.attempts = []
     this.signal = AbortSignal.any([owner.abort.signal, AbortSignal.timeout(150000)])
     owner.control.commit({ kind: 'RESERVED', handoff: input.handoff, streamId: stream.streamId,
@@ -122,7 +138,7 @@ class Run {
     fields(ack, 'rowDigest count messageId')
     requireFact(ack.messageId === this.messageId && this.phase !== 'FLUSH')
     this.stream.flush(ack)
-    const rows = this.stream.events
+    const rows = this.stream.events.slice(this.offset)
     const inserted = rows.filter(e => e.type === 'agent/inbox/spliced').flatMap(e => e.data.inserted)
     const messages = rows.filter(e => e.type === 'user/message')
     requireFact(inserted.length === 1 && messages.length === 1 && inserted[0].id === this.messageId
@@ -136,7 +152,11 @@ class Run {
       this.tool('PRESENT', raw(message), 'OK')
       this.tool('SETTLE', encode({ messageId: message.id, callId: this.callId }), 'OK')
     }
-    if (this.phase === 'MODEL' && this.stream.step === '1') {
+    if (this.phase === 'MODEL' && this.defer) {
+      requireFact(this.stream.step === '1' && rows.at(-1).type === 'turn/end'
+        && rows.at(-1).data.reason.kind === 'completed' && !calls.length && !result.length && !this.callId)
+      this.phase = 'DONE'
+    } else if (this.phase === 'MODEL' && this.stream.step === '1') {
       const call = calls[0]?.data
       requireFact(calls.length === 1 && call.name === toolName && text(call.callId) && text(call.arguments))
       requireFact(this.callId === call.callId && this.arguments === call.arguments, 'TOOL_MISMATCH')
@@ -160,7 +180,7 @@ class Run {
   }
 
   policy({ callId, allowed }) {
-    requireFact(this.phase === 'PLANNED' && this.callId === callId)
+    requireFact(!this.defer && this.phase === 'PLANNED' && this.callId === callId)
     this.tool('POLICY', encode({ callId, allowed }), allowed ? 'OK' : 'DENIED')
     requireFact(allowed === true)
     this.phase = 'ALLOWED'
@@ -220,13 +240,17 @@ class Run {
     const last = this.stream.events.findLast(e => e.type === 'assistant/message').data.message
     requireFact(this.phase === 'DONE' && result.messageId === this.messageId
       && text(result.reply) && result.reply === last.content.map(block => block.text).join(''))
-    this.stream.write('SESSION', 'CLOSE', { eventType: null, messageIds: [] },
+    requireFact(this.defer === !exit)
+    if (exit) this.stream.write('SESSION', 'CLOSE', { eventType: null, messageIds: [] },
       encode({ ...exit, process: this.stream.process, replyDigest: digest(Buffer.from(result.reply)) }), 'OK')
     const receipt = {
       ...result, turnExecutionId: params.turnExecutionId, agentId, sessionId: 'main', trajectoryEpoch: this.stream.epoch,
     }
     this.transfer('SETTLE', handoff, receipt, 'OK')
-    this.owner.control.commit({ kind: 'CLOSED', streamId: this.stream.streamId, digest: hash(this.stream.verify()) })
+    if (this.defer) {
+      this.owner.control.commit({ kind: 'IDLE', streamId: this.stream.streamId, messageId: this.messageId,
+        worker: this.stream.process, prefix: this.stream.prefix() })
+    } else this.owner.control.commit({ kind: 'CLOSED', streamId: this.stream.streamId, digest: hash(this.stream.verify()) })
     return receipt
   }
 }
@@ -236,52 +260,24 @@ export async function dispatch(owner, input, stream) {
   run.check()
   const { agentId, params, transition } = input
   const { coreRoot, model, baseURL } = owner.config
-  const { cwd, home } = stream.agent
-  const child = spawn(process.execPath, [workerPath], {
-    cwd, env: {
-      HOME: home, DSH_HOME: home, DSH_AGENT_ID: agentId, DSH_TELEMETRY_DISABLED: '1',
-    }, stdio: ['ignore', 'ignore', 'ignore', 'pipe'], signal: run.signal, killSignal: 'SIGKILL',
-  })
-  const exit = new Promise(resolve => {
-    child.once('error', () => { if (!child.pid) resolve([]) })
-    child.once('close', (code, signal) => resolve([code, signal]))
-  })
-  let busy = false
-  let failed = false
-  const handlers = Object.fromEntries(['ready', 'mint', 'flush', 'model', 'policy', 'enter', 'relay', 'returned'].map(name => [
-    name, async value => {
-      requireFact(!busy && !failed)
-      busy = true
-      try {
-        run.check()
-        const result = await run[name](value)
-        run.check()
-        return result
-      } catch (error) {
-        failed = true
-        throw error
-      } finally {
-        busy = false
-      }
-    },
-  ]))
-  const peer = channel(child.stdio[3], handlers)
+  const session = owner.parked?.session ?? workerSession(owner, stream)
+  const resumed = Boolean(owner.parked)
+  owner.parked = null
   try {
-    requireFact(Number.isSafeInteger(child.pid) && child.pid > 0 && child.pid !== process.pid && !stream.process)
-    const assignment = { ...stream.worker, ownerGeneration: owner.ownerGeneration }
-    stream.process = { ...assignment, pid: child.pid, ownerPid: process.pid }
-    owner.control.commit({ kind: 'SPAWNED', streamId: stream.streamId, worker: stream.process })
-    const result = await peer.call('run', { agentId, params, transition, coreRoot, deps: dependencies(),
-      model, baseURL, sessionRoot: stream.sessionRoot, assignment })
-    await peer.close()
-    const [code, signal] = await exit
-    requireFact(!failed && !busy && code === 0 && signal === null && child.exitCode === code && child.signalCode === signal)
-    const status = { exitCode: code, signal }
+    const payload = { agentId, params, transition }
+    const result = resumed
+      ? await session.request(run, 'resume', payload)
+      : await session.request(run, 'run', { ...payload, coreRoot, deps: dependencies(), model, baseURL,
+        sessionRoot: stream.sessionRoot, assignment: session.assignment, defer: run.defer })
+    if (run.defer) {
+      const receipt = run.finish(result)
+      owner.parked = { session, input }
+      return receipt
+    }
+    const status = await session.close()
     owner.control.commit({ kind: 'EXITED', streamId: stream.streamId, worker: stream.process, ...status })
     return run.finish(result, status)
   } finally {
-    peer.stop()
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-    await exit
+    if (!owner.parked) await session.stop()
   }
 }

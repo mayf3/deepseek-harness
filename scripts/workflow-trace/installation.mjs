@@ -11,14 +11,15 @@ export const contract = 'd48babd9e40622c31eb86d28b7a73da7ab6a9ec14007e868c36cdab
 const fixture = '2aefe91e8b27d9141d9fcaa95b9679317eddd38031080a71442088b315bfe9df'
 const resolveBase = createRequire(join(harnessRoot, 'packages/bundle/base/package.json')).resolve
 const modules = [
-  'cordis', 'dsh-agent', 'dsh-agent-loop', 'dsh-session', 'dsh-session-persistence-jsonl',
-  'dsh-tools', 'dsh-system-prompt', 'dsh-llm', 'dsh-llm-deepseek', 'dsh-llm-retry',
+  '@deepseek-ai/cordis', '@deepseek-ai/dsh-agent', '@deepseek-ai/dsh-agent-loop',
+  '@deepseek-ai/dsh-session', '@deepseek-ai/dsh-session-persistence-jsonl', '@deepseek-ai/dsh-tools',
+  '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-llm-deepseek', '@deepseek-ai/dsh-llm-retry',
 ]
 export function dependencies() {
-  return Object.fromEntries(modules.map(id => {
-    const entry = realpathSync(resolveBase('@deepseek-ai/' + id))
+  return Object.fromEntries(modules.map(name => {
+    const entry = realpathSync(resolveBase(name))
     requireFact(entry.startsWith(harnessRoot) && entry.endsWith('/lib/index.js'))
-    return [id, entry]
+    return [name.slice('@deepseek-ai/'.length), entry]
   }))
 }
 

@@ -77,10 +77,12 @@ function freeze(owner, request, scopeDigest, checkpointDigest, previousSealDiges
   for (const stream of streams) {
     const events = stream.log.read()
     const transfers = events.filter(e => e.kind === 'TRANSFER')
-    requireFact(transfers.map(e => e.stage).join(',') === 'RECEIVE,SEND,SETTLE,SETTLE'
-      && args.upstream.includes(hash(transfers[0].handoff)))
-    const [, sent, settled, complete] = transfers
-    requireFact(equal(sent.handoff, settled.handoff) && equal(complete.handoff, transfers[0].handoff)
+    const deferred = stream.continuation ? 'RECEIVE,SETTLE,' : ''
+    requireFact(transfers.map(e => e.stage).join(',') === deferred + 'RECEIVE,SEND,SETTLE,SETTLE'
+      && transfers.filter(e => e.stage === 'RECEIVE').every(e => args.upstream.includes(hash(e.handoff))))
+    if (stream.continuation) requireFact(equal(transfers[0].handoff, transfers[1].handoff))
+    const [received, sent, settled, complete] = transfers.slice(-4)
+    requireFact(equal(sent.handoff, settled.handoff) && equal(complete.handoff, received.handoff)
       && equal(sent.handoff.body.senderKey, sent.eventKey))
     obligations.push({ launchId: sent.handoff.body.launchId, from: [root, sent.eventKey], to: null, status: 'SETTLED' })
   }
