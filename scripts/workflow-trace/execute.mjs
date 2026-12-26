@@ -4,8 +4,8 @@ import { dependencies, measureBuild } from './installation.mjs'
 import { workerSession } from './worker.mjs'
 import { inspect, model } from './transport.mjs'
 import {
-  binary, digest, encode, equal, fields, fresh, hash, isDigest, isId, live, profile,
-  requireFact, text, timestamp, verified,
+  binary, digest, encode, equal, fields, fresh, hash, isDigest, isId, issuanceWindow, live,
+  profile, requireFact, text, verified,
 } from './wire.mjs'
 
 const toolName = 'workflow_execute'
@@ -210,7 +210,7 @@ class Run {
       parentEventIds: [[root, stream.last]], senderKey, launchId: randomUUID(), operationId: this.toolInvocationId,
       invocationId: randomUUID(), attemptOrdinal: '1', producerEpoch: '1', retryOf: null,
       sender: 'harness', recipient: 'core', routeId: 'agent-core/broker', actorPrincipalId: stream.agent.principalId,
-      inputDigest: hash(payload), issuedAt: timestamp(), expiresAt: String(Math.min(Date.now() + 60000, Number(config.expiresAt))),
+      inputDigest: hash(payload), ...issuanceWindow(config.expiresAt),
     })
     this.transfer('SEND', handoff, payload, 'OPEN')
     this.beforeEffect()
