@@ -275,7 +275,7 @@ export async function dispatch(owner, input, stream) {
       model, baseURL, sessionRoot: stream.sessionRoot, assignment })
     await peer.close()
     const [code, signal] = await exit
-    requireFact(!failed && !busy && code === 0 && signal === null)
+    requireFact(!failed && !busy && code === 0 && signal === null && child.exitCode === code && child.signalCode === signal)
     const status = { exitCode: code, signal }
     owner.control.commit({ kind: 'EXITED', streamId: stream.streamId, worker: stream.process, ...status })
     return run.finish(result, status)

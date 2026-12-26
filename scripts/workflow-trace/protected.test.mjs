@@ -226,6 +226,7 @@ async function trial(t, fault = '', large = false) {
   await assert.rejects(client.verify())
   assert.deepEqual(manifest.catalog, catalog)
   assert.equal(manifest.closure.checkpointDigest, checkpointDigest)
+  assert.deepEqual(manifest.partitions.map(p => p.previousSealDigest), [null, null])
   await assert.rejects(receive(req))
   await assert.rejects(receive(prepare('openInstanceSnapshot', args, { ...scope, recipient: 'other' })))
   const body = verifyWithKey(candidate, 'CANDIDATE', keys.CANDIDATE)
@@ -300,6 +301,38 @@ async function trial(t, fault = '', large = false) {
       if (object.stage === 'SEND') assert.ok(requests.some(req => req.equals(bytes)))
     }
   }
+  async function nextCut(previous) {
+    const barrier = randomUUID()
+    const actor = { ...context, deliveryId: randomUUID() }
+    const send = (action, args, auth = actor) =>
+      receive(source.sign(requestFor({ sourceId: 'harness', action, args, scope: auth, barrierId: barrier })))
+    const opened = await send('openInstanceSnapshot', args)
+    const local = verifyWithKey(opened.candidate, 'CANDIDATE', keys.CANDIDATE)
+    assert.equal(local.scopeDigest, coreHash(actor))
+    assert.equal(local.manifestDigest, coreHash(opened.manifest))
+    assert.deepEqual(opened.manifest.closure, manifest.closure)
+    assert.equal(opened.manifest.partitions.length, 2)
+    for (const [i, p] of opened.manifest.partitions.entries()) {
+      const { cursor, previousSealDigest, ...rest } = p
+      assert.equal(previousSealDigest, previous)
+      assert.deepEqual({ ...rest, previousSealDigest: null, cursor: manifest.partitions[i].cursor }, manifest.partitions[i])
+      const partition = [p.streamId, p.writerEpoch]
+      const page = await send('readPartition', { sourceSnapshotId: local.sourceSnapshotId, partition, cursor })
+      assert.equal(page.nextCursor, null)
+      assert.equal(page.items.length, Number(p.count))
+    }
+    const nextVector = [profile, barrier, [root], [
+      ['core', randomUUID(), hash('peer-a')], ['harness', local.sourceSnapshotId, coreHash(opened.candidate)],
+      ['svc', randomUUID(), hash('peer-b')],
+    ].sort(compare)]
+    const nextArgs = { ...sealArgs, sourceSnapshotId: local.sourceSnapshotId, manifestDigest: local.manifestDigest,
+      vector: nextVector, barrierVectorDigest: coreHash(nextVector), closureDigest: coreHash(['closure', barrier]) }
+    return {
+      sign: () => send('seal', nextArgs),
+      wrongScope: () => send('seal', nextArgs, scope),
+    }
+  }
+  const competing = fault === 'release-chain' && await nextCut(null)
   const { seal } = await receive(prepare('seal', sealArgs))
   assert.equal(verifyWithKey(seal, 'SEAL', keys.SEAL).localProofDigest, hash(candidate))
   await assert.rejects(receive(prepare('seal', { ...sealArgs, closureDigest: hash('other') })))
@@ -314,6 +347,9 @@ async function trial(t, fault = '', large = false) {
     await receive(prepare('release', { sourceSnapshotId, holdId, outcome: 'UNKNOWN' }))
     await assert.rejects(receive(prepare('hold', release)))
     await assert.rejects(receive(prepare('openInstanceSnapshot', args)))
+    await assert.rejects(receive(prepare('seal', sealArgs)))
+    await assert.rejects(receive(source.sign(requestFor({ sourceId: 'harness', action: 'openInstanceSnapshot', args,
+      scope: { ...context, deliveryId: randomUUID() }, barrierId: randomUUID() }))))
     await assert.rejects(client.verify())
     return
   }
@@ -329,6 +365,34 @@ async function trial(t, fault = '', large = false) {
   await assert.rejects(receive(prepare('release', { sourceSnapshotId, holdId, outcome: 'DELIVERED' })))
   const onPage = await receive(prepare('hold', { ...release, range: ranges.at(-1) }))
   await receive(prepare('release', { sourceSnapshotId, holdId: onPage.holdId, outcome: 'ABORTED' }))
+  if (competing) {
+    await assert.rejects(competing.sign())
+    assert.deepEqual(await receive(prepare('seal', sealArgs)), { seal })
+    const successor = await nextCut(coreHash(seal))
+    await assert.rejects(successor.wrongScope())
+    const second = await successor.sign()
+    verifyWithKey(second.seal, 'SEAL', keys.SEAL)
+    assert.deepEqual(await successor.sign(), second)
+    assert.deepEqual(await receive(prepare('seal', sealArgs)), { seal })
+    await assert.rejects(competing.sign())
+    const third = await nextCut(coreHash(second.seal))
+    await assert.rejects(client.verify())
+    const path = join(store, 'checkpoint.ndjson')
+    const records = readFileSync(path, 'utf8').trim().split('\n')
+    const [fixed, first, next] = records.map(line => JSON.parse(line).record)
+    assert.equal(records.length, 3)
+    assert.deepEqual(fixed, { checkpointDigest })
+    assert.deepEqual(first.seal, seal)
+    assert.deepEqual(next.seal, second.seal)
+    assert.equal(first.sealDigest, coreHash(first.seal))
+    assert.equal(next.sealDigest, coreHash(next.seal))
+    // Reinstall a valid but stale prefix while both cached signatures exist.
+    writeFileSync(path, records.slice(0, 2).join('\n') + '\n')
+    await assert.rejects(third.sign())
+    await assert.rejects(successor.sign())
+    await assert.rejects(receive(prepare('hold', release)))
+    return
+  }
   appendFileSync(join(store, streams[0].streamId + '.ndjson'), 'x')
   await assert.rejects(client.verify())
   await assert.rejects(receive(prepare('hold', release)))
@@ -342,5 +406,6 @@ for (const fault of ['build', 'handoff', 'wrong-transition', 'hidden', 'credenti
 
 test('preserves an unresolved broker operation without replaying it', t => trial(t, 'lost-ack'))
 test('a substituted worker identity cannot be fenced', t => trial(t, 'release-process'))
+test('every partition follows the last durable seal and competing snapshots cannot fork it', t => trial(t, 'release-chain'))
 test('unknown release outcome prevents later disclosure', t => trial(t, 'release-unknown'))
 test('channel loss records uncertainty before exit', t => trial(t, 'release-disconnect'))
