@@ -154,7 +154,7 @@ export async function model(run, requestBody) {
     }
     requireFact(!broken && res.complete && (status === 200 || status === 503))
     const { call, ...result } = checkReply(content, status, config.modelKey)
-    requireFact(status !== 200 || equal(result.finish, step === '1' ? 'tool_calls' : 'stop'))
+    requireFact(status !== 200 || equal(result.finish, step === '1' && !run.defer ? 'tool_calls' : 'stop'))
     stream.write('MODEL', 'SETTLE', facts, encode({ ...result, eof: true, byteLength: String(total) }), status === 200 ? 'OK' : 'ERROR')
     if (call) {
       requireFact(text(call.id) && text(call.args) && call.name === 'workflow_execute' && !run.callId)

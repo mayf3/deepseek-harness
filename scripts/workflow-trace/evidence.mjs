@@ -154,6 +154,8 @@ export class Stream {
   constructor(config, agent) {
     this.config = config
     this.agent = agent
+    this.continuation = config.continuation === 'WEC1-004' && config.agents[0] === agent
+    this.turn = 1
     this.epoch = randomUUID()
     this.streamId = randomUUID()
     this.worker = {
@@ -204,6 +206,20 @@ export class Stream {
   get events() { return this.#rows }
   get step() { return this.#coordinates.step }
 
+  prefix() {
+    requireFact(this.continuation && this.turn === 1 && !this.idlePrefix
+      && this.#prefix.equals(sessionBytes(this.sessionRoot)))
+    this.idlePrefix = { count: this.#rows.length, digest: digest(this.#prefix) }
+    return this.idlePrefix
+  }
+
+  nextTurn() {
+    requireFact(this.continuation && this.turn === 1 && this.idlePrefix.count === this.#rows.length
+      && this.#prefix.equals(sessionBytes(this.sessionRoot)) && this.idlePrefix.digest === digest(this.#prefix))
+    this.turn++
+    this.#coordinates = { ...this.#coordinates, turn: null, step: null }
+  }
+
   flush(ack) {
     const raw = sessionBytes(this.sessionRoot)
     requireFact(raw.subarray(0, this.#prefix.length).equals(this.#prefix) && digest(raw) === ack.rowDigest)
@@ -221,7 +237,7 @@ export class Stream {
       requireFact(seq === this.#rows.length && text(type) && !type.startsWith('subagent/'))
       const turn = data.turn ?? null
       const step = data.step ?? null
-      if (turn !== null) requireFact(turn === 1)
+      if (turn !== null) requireFact(turn === this.turn)
       if (step !== null) requireFact(step === 1 || step === 2)
       this.#coordinates = {
         seq: String(seq),
@@ -263,7 +279,15 @@ export class Stream {
       (row.kind === 'MODEL' && ['SEND', 'CHUNK'].includes(row.stage)) ||
       (row.kind === 'TOOL' && ['INPUT', 'OUTPUT'].includes(row.stage)))
     requireFact(equal(actual, observations), 'TRANSPORT_MISMATCH')
-    verifyNative(this.#rows, events)
+    const deliveries = events.filter(e => e.kind === 'TRANSFER' && e.stage === 'RECEIVE')
+    requireFact(deliveries.length === (this.continuation ? 2 : 1) && deliveries[0] === events[0])
+    if (this.continuation) {
+      const { count, digest: checksum } = this.idlePrefix
+      const cut = events.indexOf(deliveries[1])
+      requireFact(count > 0 && count < body.length && checksum === digest(Buffer.concat([header, ...body.slice(0, count)])))
+      verifyNative(this.#rows.slice(0, count), events.slice(0, cut), 1, true)
+      verifyNative(this.#rows.slice(count), events.slice(cut), 2, false)
+    } else verifyNative(this.#rows, events, 1, false)
     const closed = events.filter(e => e.kind === 'SESSION' && e.stage === 'CLOSE')
     const reply = this.#rows.findLast(e => e.type === 'assistant/message').data.message.content.map(b => b.text).join('')
     requireFact(closed.length === 1 && this.process && equal(decode(rawObject(closed[0].objects[0])), {
@@ -278,21 +302,27 @@ export class Stream {
 }
 
 /** Reconcile independent native sequences with physical attempts before naming a final cut. */
-function verifyNative(rows, events) {
+function verifyNative(rows, events, turn, defer) {
   const of = type => rows.filter(row => row.type === type)
   const order = rows.filter(e => !['assistant/chunk', 'llm/retry', 'llm/retry-started'].includes(e.type)).map(e => e.type)
+  const initial = turn === 1 ? ['request/header', 'request/context'] : []
+  const withTool = ['tool/call', 'tool/result', 'step/end', 'step/start', 'assistant/message']
   requireFact(equal(order, [
     'agent/inbox/spliced', 'turn/start', 'agent/inbox/spliced', 'step/start', 'user/message',
-    'request/header', 'request/context', 'assistant/message', 'tool/call', 'tool/result',
-    'step/end', 'step/start', 'assistant/message', 'step/end', 'turn/end',
+    ...initial, 'assistant/message', ...(defer ? [] : withTool), 'step/end', 'turn/end',
   ]), 'NATIVE_ORDER')
+  const [received, response] = events.filter(e => e.kind === 'TRANSFER' && e.handoff?.body.sender === 'core')
+  requireFact(received === events[0] && response === events.at(-1) && response.stage === 'SETTLE'
+    && equal(received.handoff, response.handoff) && received.native.messageId === of('user/message')[0].data.id
+    && rows.every(row => row.data.turn === undefined || row.data.turn === turn))
   const [inbox, claim] = of('agent/inbox/spliced').map(row => row.data)
   requireFact(inbox.target === 'next-turn' && inbox.inserted.length === 1 && !inbox.removedCount
     && claim.target === 'next-turn' && claim.removedCount === 1 && !claim.outcome && !claim.inserted.length)
   requireFact(of('step/start').every((row, i) => row.data.step === i + 1))
   const models = events.filter(e => e.kind === 'MODEL')
   const sends = models.filter(e => e.stage === 'SEND')
-  requireFact(sends.length === of('assistant/chunk').filter(e => e.data.chunk.type === 'finish').length)
+  requireFact(sends.length === of('assistant/chunk').filter(e => e.data.chunk.type === 'finish').length
+    && sends.every(e => e.native.turn === String(turn)))
   const retries = of('llm/retry')
   const started = of('llm/retry-started')
   const retried = sends.filter(e => e.native.retryOf !== null)
@@ -314,6 +344,11 @@ function verifyNative(rows, events) {
     if (n.retryOf) requireFact(sends[i - 1]?.native.invocationId === n.retryOf)
   }
   const tools = events.filter(e => e.kind === 'TOOL')
+  if (defer) {
+    requireFact(!tools.length && events.filter(e => e.kind === 'TRANSFER').length === 2
+      && of('assistant/message')[0].data.message.content.every(b => b.type === 'text'))
+    return
+  }
   requireFact(tools.map(e => e.stage).join(',') === 'ARGUMENTS,POLICY,ENTER,INPUT,OUTPUT,RETURN,PRESENT,SETTLE')
   const call = of('tool/call')[0].data
   const planned = of('assistant/message')[0].data.message.content.filter(b => b.type === 'tool-call')

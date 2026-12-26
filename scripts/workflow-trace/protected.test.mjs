@@ -29,6 +29,7 @@ test('control values reject lossy or ambiguous bytes', () => {
 })
 
 async function trial(t, fault = '', large = false) {
+  const resume = fault.startsWith('resume-')
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-protected-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const cert = realpathSync(join(process.env.WTI_EPHEMERAL_TLS, 'cert.pem'))
@@ -63,10 +64,11 @@ async function trial(t, fault = '', large = false) {
       res.end(replies.at(-1))
       return
     }
-    const next = doc.messages.some(m => m.role === 'tool')
+    const first = resume && requests.length === 2 && fault !== 'resume-early-tool'
+    const next = first || doc.messages.some(m => m.role === 'tool')
     const args = { operation: 'transition', ...transitions[index] }
     if (fault === 'wrong-transition') args.expectedWorkflowStateVersion++
-    const block = next ? { content: 'ok' } : {
+    const block = next ? { content: first ? 'waiting' : 'ok' } : {
       tool_calls: [{ index: 0, type: 'function', id: 'call-' + index,
         function: { name: 'workflow_execute', arguments: JSON.stringify(args, null, 1) } }],
     }
@@ -111,6 +113,7 @@ async function trial(t, fault = '', large = false) {
   }
   const store = join(dir, 'store')
   const install = {
+    ...(resume ? { continuation: 'WEC1-004' } : {}),
     root, domainId: randomUUID(), coreRoot, buildDigest: measureBuild(coreRoot), store, agents,
     model: 'deepseek-v4-flash', baseURL: 'https://127.0.0.1:' + tls.address().port + '/v1',
     modelKey, modelCaFile: cert, coreKeys, context, policyVersion: 'wti1-harness-v1',
@@ -126,26 +129,39 @@ async function trial(t, fault = '', large = false) {
   assert.notEqual(workers[0].workerId, workers[1].workerId)
   const upstream = []
   const prompts = []
-  for (const { agentId, principalId, cwd } of agents) {
+  const visit = randomUUID()
+  const deliveries = resume ? [agents[0], ...agents] : agents
+  for (const [n, { agentId, principalId, cwd }] of deliveries.entries()) {
+    const readOnly = resume && n === 0
+    const sameVisit = resume && index === 0 && !(n === 1 && fault === 'resume-visit')
+    const nodeVisitId = sameVisit ? visit : randomUUID()
+    const generation = !resume || n !== 1 || fault === 'resume-attempt' ? '' : '#gen2'
+    const attemptId = 'wfeat-' + digest(Buffer.from(nodeVisitId + generation)).slice(0, 24)
     const params = {
       sessionId: 'main', cwd, turnExecutionId: randomUUID(),
-      contentBlocks: [{ type: 'text', text: 'Submit one approved result.' + (large ? '测'.repeat(262144) : '') }],
-      messageOrigin: { kind: 'workflow_execution', workflowInstanceId: root[2], nodeVisitId: randomUUID(),
-        attemptId: 'wfeat-' + digest(Buffer.from(agentId)).slice(0, 24) },
+      contentBlocks: [{ type: 'text', text: readOnly ? 'Acknowledge and wait.' : 'Submit one approved result.' + (large ? '测'.repeat(262144) : '') }],
+      messageOrigin: { kind: 'workflow_execution', workflowInstanceId: root[2], nodeVisitId, attemptId },
     }
     const input = { params, agentId, transition: transitions[index] }
     const now = Date.now()
     const handoff = sender.sign({
       wireProfile: profile, schemaVersion: '1', tenantId: root[0], environmentId: root[1], rootSet: [root],
-      parentEventIds: [], senderKey: ['core', 'delivery', '1', String(index + 1), '0'],
-      launchId: randomUUID(), operationId: randomUUID(), invocationId: randomUUID(),
+      parentEventIds: [], senderKey: ['core', 'delivery', '1', String(n + 1), '0'],
+      launchId: randomUUID(), operationId: attemptId, invocationId: randomUUID(),
       attemptOrdinal: '1', producerEpoch: '1', retryOf: null, sender: 'core', recipient: 'harness',
       routeId: 'session/prompt', actorPrincipalId: principalId, inputDigest: coreHash(input),
       issuedAt: String(now), expiresAt: String(now + 30000),
     })
     const body = { ...input, handoff }
     if (fault === 'handoff') body.transition = { ...body.transition, expectedWorkflowStateVersion: 5 }
-    if (fault && !fault.startsWith('release-')) {
+    if (resume && fault !== 'resume-complete' && (n === 1 || fault === 'resume-early-tool')) {
+      await assert.rejects(client.prompt(body))
+      await assert.rejects(client.drain())
+      assert.equal(calls.length, 0)
+      assert.equal(requests.length, 2)
+      return
+    }
+    if (fault && !resume && !fault.startsWith('release-')) {
       await assert.rejects(client.prompt(body))
       await assert.rejects(client.prompt(body))
       await assert.rejects(client.drain())
@@ -171,10 +187,24 @@ async function trial(t, fault = '', large = false) {
     }
     const receipt = await client.prompt(body)
     assert.equal(receipt.trajectoryEpoch, workers[index].trajectoryEpoch)
-    assert.equal(receipt.reply, 'ok')
+    assert.equal(receipt.reply, readOnly ? 'waiting' : 'ok')
     prompts.push(body)
     upstream.push(hash(handoff))
-    index++
+    if (readOnly) {
+      assert.equal(calls.length, 0)
+      await assert.rejects(client.drain())
+      if (fault === 'resume-close') return
+      if (fault === 'resume-prefix') {
+        const dir = join(agents[0].home, 'sessions')
+        const raw = readdirSync(dir, { recursive: true }).find(name => name.endsWith('session.jsonl'))
+        const path = join(dir, raw)
+        const bytes = readFileSync(path)
+        const i = bytes.indexOf('Acknowledge')
+        assert.ok(i > 0)
+        bytes[i] = 66
+        writeFileSync(path, bytes)
+      }
+    } else index++
   }
   if (fault === 'release-process') {
     const path = join(store, 'control.ndjson')
@@ -189,7 +219,11 @@ async function trial(t, fault = '', large = false) {
   }
   const { checkpointDigest } = await client.drain()
   await assert.rejects(client.prompt(prompts[0]))
-  assert.equal(requests.length, 5)
+  assert.equal(requests.length, resume ? 6 : 5)
+  if (resume) {
+    const messages = JSON.parse(requests[2]).messages
+    assert.deepEqual(messages.slice(-3).map(m => m.content), ['Acknowledge and wait.', 'waiting', 'Submit one approved result.'])
+  }
   assert.equal(calls.length, 2)
   const streams = fault === 'release-unknown' ? null : (await client.verify()).streams
   if (streams) {
@@ -218,6 +252,12 @@ async function trial(t, fault = '', large = false) {
   }
   const args = { workflowInstanceId: root[2], rootRevision: '1', mode: 'FINAL', upstream }
   const req = prepare('openInstanceSnapshot', args)
+  if (resume) {
+    for (const missing of [0, 1]) {
+      const partial = upstream.filter((_, i) => i !== missing)
+      await assert.rejects(receive(prepare('openInstanceSnapshot', { ...args, upstream: partial })))
+    }
+  }
   await assert.rejects(receive(prepare('openInstanceSnapshot', { ...args, upstream: [] })))
   await assert.rejects(receive(prepare('openInstanceSnapshot', { ...args, mode: 'LIVE' })))
   const invalid = prepare('openInstanceSnapshot', args).body
@@ -259,6 +299,15 @@ async function trial(t, fault = '', large = false) {
     }
   }
   assert.equal(detached.length > 0, large)
+  if (resume) {
+    const first = events.filter(e => e.native.agentId === agents[0].agentId)
+    const deliveries = first.filter(e => e.kind === 'TRANSFER' && e.stage === 'RECEIVE')
+    assert.deepEqual(deliveries.map(e => e.native.turnExecutionId), prompts.slice(0, 2).map(x => x.params.turnExecutionId))
+    assert.notEqual(deliveries[0].native.messageId, deliveries[1].native.messageId)
+    assert.equal(first.filter(e => e.kind === 'SESSION' && e.stage === 'OPEN').length, 1)
+    assert.deepEqual(first.filter(e => e.kind === 'MODEL' && e.stage === 'SEND').map(e => e.native.turn), ['1','1','2','2'])
+    assert.ok(first.filter(e => e.kind === 'TOOL').every(e => e.native.turn === '2'))
+  }
   assert.deepEqual(events.filter(e => e.kind === 'SESSION' && e.stage === 'CLOSE').map(e =>
     decode(inlineBytes(e.objects[0])).process.workerId), workers.map(w => w.workerId))
   assert.deepEqual(events.filter(e => e.kind === 'MODEL' && e.stage === 'SEND').map(e => {
@@ -397,6 +446,13 @@ async function trial(t, fault = '', large = false) {
   await assert.rejects(client.verify())
   await assert.rejects(receive(prepare('hold', release)))
 }
+
+test('resume keeps both WEC attempts in a single live main', t => trial(t, 'resume-complete'))
+test('resume rejects reuse of an earlier attempt', t => trial(t, 'resume-attempt'))
+test('resume rejects a different Visit', t => trial(t, 'resume-visit'))
+test('resume rejects a change to the flushed idle prefix', t => trial(t, 'resume-prefix'))
+test('resume forbids an early tool', t => trial(t, 'resume-early-tool'))
+test('resume exits the idle worker without a second prompt', t => trial(t, 'resume-close'))
 
 test('two built CLI turns preserve physical requests, 503 retry, native logs and broker calls', trial)
 test('large native objects require signed detached pages before sealing', t => trial(t, '', true))
