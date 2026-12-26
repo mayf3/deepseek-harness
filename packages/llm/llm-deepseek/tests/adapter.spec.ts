@@ -75,6 +75,29 @@ const imageRef: ImageAttachmentRef = {
 }
 
 describe('DeepSeekAdapter against a mock server', () => {
+  it('gives the host transport exactly one serialized POST and honors its rejection', async () => {
+    const server = await mockServer([])
+    const sent: string[] = []
+    const adapter = new DeepSeekAdapter({
+      options: () => resolveAdapterOptions({ baseURL: server.url }),
+      resolveApiKey: () => Promise.resolve('fixture'),
+      resolveUserId: () => TEST_USER_ID,
+      transport: async (url, init) => {
+        expect(url).toBe(server.url + '/chat/completions')
+        expect(init?.method).toBe('POST')
+        if (typeof init?.body !== 'string') throw new Error('expected serialized body')
+        sent.push(init.body)
+        throw new Error('host denied dispatch')
+      },
+    })
+    await expect(drain(adapter.stream({
+      provider: 'deepseek-official', model: 'm', messages: [],
+    }))).rejects.toMatchObject({ code: 'TRANSPORT' })
+    expect(sent).toHaveLength(1)
+    expect(JSON.parse(sent.join(''))).toMatchObject({ model: 'm', stream: true })
+    expect(server.requests).toHaveLength(0)
+  })
+
   it('streams a text generation end to end through the assembler', async () => {
     const server = await mockServer([{ kind: 'sse', events: textEvents }])
     const ctx = await harness(server.url)

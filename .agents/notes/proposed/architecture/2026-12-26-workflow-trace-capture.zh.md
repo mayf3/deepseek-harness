@@ -16,6 +16,34 @@ Status: proposed
 
 拟由 Cordis Service Definition 声明准入、持久追加、对象存储与快照操作。本地 Service Provider 保管独立的只追加证据日志与不可变对象。由实际操作会话、提供方、工具和工作进程的 Consumer 强制执行检查。采集独立于远程读取器、可选遥测、模型上下文和业务决策。无需在会话中重复追加仅用于追踪的事件。
 
+### 隔离来源实现
+
+[私有 CLI](../../../../apps/cli/private/workflow-trace/cli.mjs) 为每次获准投递装配固定的 Cordis 插件。[来源进程](../../../../scripts/workflow-trace/owner.mjs) 校验 Core 投递和入队前的原生消息绑定，固定两个新建的独立 `main` 代次，独占推理网关凭证，并在每次刷盘后将未压缩、未合并的 JSONL 与原生前缀逐字节比对。Broker 只接纳 `workflow_execute.transition`，参数须与本次投递授权严格一致。原生模型适配器将最终请求交给单次发送的 TLS 传输。模型采用关闭思考的 `deepseek-official`，一次满足条件的服务端失败可以触发新的原生重试。响应须通过有界内容检查，才能交给适配器。
+
+来源进程只接纳一个根修订、预置的客户端策略和唯一的私有继承通道。仅当两个工作进程均已退出且独立检查点匹配时，才能签发 FINAL 快照。冲突、进程丢失、未支持的分支、不完整输入及未证实的效果均阻断封印。失败代次保留私有记录，不允许重新打开原目录。在线迁移、重置、恢复、不受信代码、委派、辅助模型、导出副本和混合私有输入均未开放受保护准入。这些路径仍需单独设计和验证。源码树不得保存提供方凭证、签名私钥或会话原件。
+
+[配对检查](../../../../scripts/workflow-trace/protected.test.mjs) 使用脚本化的本地 TLS 对端及受检的 Broker 回调，验证当前路径的原生执行和字节保真。实时推理、业务权限、操作系统隔离和四个服务的独立联验均需另行出证。
+
+#### 隔离路径原件字典
+
+每条流对应一个新建的 `agentId`、`sessionId=main` 和 `trajectoryEpoch`。准入前，来源进程为每个 Agent 分配一代工作进程（`processGeneration="1"`）和唯一的 `workerId`。来源进程将继承通道中报到的父子进程号与实际启动结果核对。只有这两个工作进程确已退出才能完成清点。安装方仅在排空后、首次签名操作前可以调取一次清点结果。该能力须经审计，在首次使用或收到任何来源请求时失效，请求失败也不例外。
+
+写者任期及来源序号从一开始。每个事件有一个同阶段的 `CONTROLLED` 对象，版本为 `1`。小写 SHA-256 摘要覆盖原始字节，包含实际换行符。账本以不带填充的 base64url 编码保存分片，每片最多 256 KiB。超过 960 KiB 事件预算的记录在传输时使用 `data=null`。读取包含引用的页面后，才能在 `["object",objectId,"1"]` 分区获取签名分片页。封印前须读完所有分片。清点结果分别为内联账本成员计算 `ledgerDigest`，为传输成员计算 `censusDigest`。后者用于核对 `membersDigest`。原生 `seq` 是从零开始的 JSONL 事件位置，操作事件取关联的最近一次刷盘位置。首行写入前，尚未产生的坐标可以为空。
+
+| 事件 | 对象字节 |
+|---|---|
+| SESSION OPEN / EVENT | 含 LF 的原始头行或单条未合并事件行。按流顺序拼接可以还原未压缩原件。 |
+| SESSION FLUSH / CLOSE | 前缀摘要、行数及输入消息 ID 的 JCS。工作进程退出后记录进程分配、父子进程号、实际退出状态和最终文本摘要的 JCS。 |
+| TRANSFER RECEIVE / SEND | Core 投递载体 `{agentId,params,transition}` 或 Broker 载体 `{agentId,turnExecutionId,callId,params}` 的 JCS。摘要必须与签名的 `inputDigest` 一致。两次调用各有独立预留。 |
+| TRANSFER SETTLE | 相同交接对应的 RPC 响应的 JCS。首项投递在最终文本产生后结算。 |
+| MODEL PREPARE / SEND | 路由、模型与步骤的 JCS，随后是原生适配器最终发出的 UTF-8 POST 请求体。每次尝试分配新的调用 ID。 |
+| MODEL RECEIVE / CHUNK / SETTLE | 状态与许可响应头的 JCS，随后按字节偏移记录每片未经改写的应用层响应，再记录流处置的 JCS。每次调用的偏移重新从零开始。 |
+| TOOL ARGUMENTS / POLICY / ENTER | 解析前按 SSE 增量拼合的模型参数字符串的 UTF-8 字节、调用判定的 JCS 及实际生效参数的 JCS。 |
+| TOOL INPUT / OUTPUT | 父进程 RPC 的无凭证应用请求与回复原件。它们与对应交接阶段的内容相同，标识的是工具调用。 |
+| TOOL RETURN / PRESENT / SETTLE | 工具体原始返回值的 JSON、呈现给模型的结果消息的 JSON 以及最终消息 ID 与调用 ID 的 JCS。下一次 POST 证明模型实际接收的内容。 |
+
+[来源日志](../../../../scripts/workflow-trace/evidence.mjs) 保存独立的传输摘要和会话前缀回执。[私有读取器](../../../../scripts/workflow-trace/reader.mjs) 为同一份候选绑定唯一向量。对端回执和全局闭包由 Core 复核。来源不能将本地封印视作端到端签收。
+
 ### 源码基线
 
 对比 `514ab7b002`，`fork/master` 的 `0a9bc91e9465e3d31944bb13771530d02b5cd89e` 中，[agent loop（智能体循环）](../../../../packages/core/agent-loop/src/agent.ts)在每次尝试推导消息前执行 `agent/pre-request`，并发出 `agent/cancel-requested`。[上下文压力触发的压缩](../../../../packages/compaction/compaction-basic/src/index.ts)可在请求前执行。[工具注册表](../../../../packages/core/tools/src/index.ts)还强制执行[可信原生工具策略](../../implemented/feature/2026-10-28-trusted-native-tool-policy.md)。单凭取消请求无法判定调用结局。

@@ -45,3 +45,5 @@ profile 目录包含一个 `package.json`，其中记录树外插件依赖，以
 ## 开发
 
 生产运行需要已构建的包与前端产物。请在仓库根目录单独运行 `pnpm run build`，然后使用 `pnpm dsh <args...>` 运行 TypeScript 入口并转发所有参数；模块解析约定以[源码执行参考](reference/README.md#source-execution)为准。
+
+工作区构建完成后，使用 `node scripts/workflow-trace/build.mjs` 单独构建[工作流追踪私有入口](private/workflow-trace/cli.mjs)。受管的来源进程通过继承的描述符 3 启动它。该入口不开放 profile 选项、安装命令或公开监听端口。在具备 OpenSSL 的环境中，针对配套的 Core 源码目录运行 `WTI_CORE_ROOT=/absolute/path/to/paired-core bash scripts/workflow-trace/paired-check.sh`。[采集提案](../../.agents/notes/proposed/architecture/2026-12-26-workflow-trace-capture.md) 说明了这条私有路径及排除的场景。
