@@ -24,9 +24,9 @@ Status: proposed
 
 ### CTR-DSH-001 · 身份与准入
 
-采用 `wireProfile=WTI/1`。通过私有运行时载体绑定 `tenantId, environmentId, workflowInstanceId, rootRevision` 与已鉴别的生产者。UUID 采用小写规范字符串，其他原生 ID 原样保留。修订号为无前导零的十进制正整数字符串。每次物理交接显式携带 `rootSet,parentEventIds[],launchId,operationId,invocationId,attemptOrdinal,producerEpoch,schemaVersion`。每次物理交接都分配新的 `launchId` 和独立的 `invocationId`，重试保留逻辑 `operationId`。`producerEpoch` 取发送流的写者任期，`attemptOrdinal` 从一开始递增，两者都使用无前导零的十进制正整数字符串。仅创建前的工作可以尚未绑定实例。通过该次启动的创建回执追加绑定。共享工作须保留全部可证的根。
+采用 `wireProfile=WTI/1`。通过私有运行时载体绑定 `tenantId, environmentId, workflowInstanceId, rootRevision` 与已鉴别的生产者。UUID 采用小写规范字符串，其他原生 ID 原样保留。修订号为无前导零的十进制正整数字符串。每次 WTI 交接使用已签名的 `HANDOFF` 记录，包含 `rootSet,parentEventIds[],senderKey,launchId,operationId,invocationId,attemptOrdinal,producerEpoch,schemaVersion`。每次物理交接都分配新的 `launchId` 和独立的 `invocationId`，重试保留逻辑 `operationId`。`producerEpoch` 取发送流的写者任期，`attemptOrdinal` 从一开始递增，两者都使用无前导零的十进制正整数字符串。仅创建前的工作可以尚未绑定实例。通过该次启动的创建回执追加绑定。共享工作须保留全部可证的根。
 
-每条边使用 `[fromRoot,fromKey,toRoot,toKey,kind,launchId,invocationId,edgeOrdinal]`，两端各含完整根元组和 `eventKey`。发端按 `(fromRoot,fromKey,kind)` 持久分配从零连续递增的 `edgeOrdinal`，使用无前导零的十进制字符串。发送前预留序号，接收端原样核对。目标键出现后再绑定完整边。即使两端相同也分别保留每条边。仅确证无物理交接时将两个交接标识均置为 JSON `null`。证据不足时记缺口，禁止在查询时补造键。
+每条边使用 `[fromRoot,fromKey,toRoot,toKey,kind,launchId,invocationId,edgeOrdinal]`，两端各含完整根元组和 `eventKey`。发端按 `(fromRoot,fromKey,kind)` 持久分配从零连续递增的 `edgeOrdinal`，使用无前导零的十进制字符串。发送前预留序号，接收端原样核对。目标键出现后再绑定完整边。即使两端相同也分别保留每条边。仅确证无 WTI 交接时将两个交接标识均置为 JSON `null`。证据不足时记缺口，禁止在查询时补造键。
 
 受保护工作准入前，按部署清册核验已加载组合的必需路径、生产者、分区、策略和版本。将 Core 签发的交接信息与当前进程、写者任期、主体、会话和不可变输入核对。禁止从模型参数或文本获取授权。拒绝不匹配和陈旧任期。重新加载时须持久登记交接，在新写者准入前隔离旧写者。
 
@@ -76,7 +76,7 @@ Status: proposed
 
 签发 `FINAL` 前，先关闭本修订的新入口，再等待已预留工作及新登记的后代全部结清，最后隔离写者并封印。每个冻结前缀都必须覆盖关闭、每项预留及其结局。关闭后仅结算既有预留及其获准后继。独立重放读取及新拒绝另行记录，不并入已关闭的执行。最终封印须签署该前缀。持续活动的共享会话可以越过该根截点继续运行。重新开启时创建新修订，令被替代的证明失效。`LIVE` 仅提供可证的前缀和在途位置。Harness 单方不能证明整个工作流完整。
 
-首次 `openInstanceSnapshot` 的同步输入只需要协调者签发的屏障种子和已知上游预留。打开时或通过同一 `sourceSnapshotId` 的冻结读取返回已签名本地候选证明。证明须绑定完整根归属、来源身份、快照、屏障、清册、本地前缀、义务、策略、授权范围、模式与有效期。`localProofDigest` 对已签名的整份候选证明作 JCS 编码并计算 SHA-256，不含最终跨来源签章。
+首次 `openInstanceSnapshot` 的同步输入只需要协调者签发的屏障种子和已知上游预留。打开时返回已签名本地候选证明和清单。后续读取绑定同一 `sourceSnapshotId`。证明须绑定完整根归属、来源身份、快照、屏障、清册、本地前缀、义务、策略、授权范围、模式与有效期。`localProofDigest` 对已签名的整份候选证明作 JCS 编码并计算 SHA-256，不含最终跨来源签章。
 
 计算 `barrierVectorDigest=sha256(JCS(vector))`，其中 `vector=["WTI/1",barrierId,roots,candidates]`。`roots` 的元组为 `[tenantId,environmentId,workflowInstanceId,rootRevision]`，`candidates` 的元组为 `[sourceId,sourceSnapshotId,localProofDigest]`。两份列表分别去除完全相同的元组，按各元组的 JCS UTF-8 字节字典升序排列。核验快照身份和确切来源集合。证明冲突、缺少必需来源或根、同一 `barrierId` 更换向量时拒绝签发。核验候选集合和跨来源义务后签发 `seal`，无需等待其他来源的最终签章。协调者核验全部必需来源在同一向量上的最终签章。
 
@@ -106,19 +106,33 @@ Harness 维护者须针对确切构建批准保护配置、阻断语义、采集
 
 ### CTR-DSH-009 · 来源保管与私有协议
 
-受限的 Harness 进程保管原生会话证据、不可变对象、持久确认与封印。Core 不能代签来源回执。写入准入与读取分离。私有读取器经双方鉴别后只接受 `openInstanceSnapshot`、`readPartition`、`seal`、`hold` 和 `release`。每次披露前通过 `hold` 取得新的来源屏障，绑定持有方、当前策略、释放标识、接收方、获准字节范围、已解析的快照和截止点。不可撤回地交付或确认丢弃后用 `release` 结束持有。交付不确定时禁止复用，须对账。释放请求不能追认先前的发送。
+受限的 Harness 进程保管原生会话证据、不可变对象、持久确认与封印。Core 不能代签来源回执。写入准入与读取分离。私有读取器经双方鉴别后只接受 `openInstanceSnapshot`、`readPartition`、`seal`、`hold` 和 `release`。首跳使用本地来源屏障。每次后续披露前通过 `hold` 为全局快照取得新屏障，绑定持有方、当前策略、释放标识、接收方、获准字节范围、已解析的快照和截止点。通过 `release` 报告 `DELIVERED`、`ABORTED` 或 `UNKNOWN`。确认释放只表示结束持有。交付不确定时禁止复用，须对账。释放请求不能追认先前的发送。
 
 实施前锁定 Core CTR-WTC-001 协议附录及跨语言向量。协议结构使用严格 UTF-8 JCS，拒绝重复键、非法 Unicode、非安全整数以及与规范重编码不一致的字节。协议序数保留为十进制字符串。使用 Ed25519 签署 `JCS({kind,signerKeyId,body})`，返回 `{kind,signerKeyId,body,signature}`。签名和原始二进制内容使用无填充的 base64url 编码。按生产者及用途配置的可信密钥验签。应用内容解码为原始字节后计算摘要。禁止对提供方正文或原生会话记录做规范化替换。
 
 ### CTR-DSH-010 · 首条隔离服务路径
 
-为新建的合成租户使用隔离的 Core 启动器、确切构建的 CLI、固定配置、Core 真实提示服务与 Broker 中继、JSONL 持久化、原生文本模型以及一个获准的工作流工具。父子进程使用分开的主目录、设置、凭据及工作区，不继承用户文件、环境密钥或生产路径。初始化和每次请求时核验提供方及模型。辅助模型调用、shell、代码模式、后台进程与委托在各自路径独立通过验证前均禁用。未登记路径必须在执行前失败。
+为新建的合成租户使用隔离的 Core 启动器、确切构建的 CLI、固定配置、Core 真实提示服务与 Broker 中继、JSONL 持久化、原生文本模型以及一个获准的工作流工具。将连续两个业务节点分别投递给同域两个智能体，各自使用独立的 `main` 会话和隔离存储。父子进程使用分开的主目录、设置、凭据及工作区，不继承用户文件、环境密钥或生产路径。初始化和每次请求时核验提供方及模型。辅助模型调用、shell、代码模式、后台进程与委托在各自路径独立通过验证前均禁用。未登记路径必须在执行前失败。
 
 将[原生适配器](../../../../packages/llm/llm-deepseek/src/index.ts)固定为 `deepseek-official`，显式指定获准的隔离 `baseURL`、文本模型和专用凭据引用，关闭思考模式。在[传输层](../../../../packages/llm/llm-deepseek/src/adapter.ts)将已序列化的 UTF-8 字节与每次 `POST /chat/completions` 绑定。禁止隐式重定向和不可见重发。错误字节在 `response.json()` 前采集，成功字节在 [SSE 解码](../../../../packages/llm/llm-deepseek/src/sse.ts)前采集，均仅限获准部分。持久化前执行排除策略。无法安全分类的响应留下缺口。区分 `[DONE]`、传输 EOF、消费者取消和截断。
 
 工具参数在解析前记录。直接调用和调度调用均须覆盖 `createExecution` 可能提前拒绝的路径。在 `dispatchToolBody` 处采集生效入参及返回或抛错，再记录后置策略、最终展示和下一次实际请求。[序列化](../../../../packages/llm/llm-deepseek/src/serialize.ts)可能将空工具输出替换成 `(no output)`，两者须分别保留。子进程路径须在收集器前采集，独立于进程退出验证两条管道均已读尽。终端合流时按一条流记录。
 
 在隔离环境中使用获准的真实推理服务和配对服务验证正例。核对传输字节、原生会话历史、工具独立回执、业务效果和受管读取器验过的数据包。[脚本化 HTTP 服务](../../../../packages/test-support/llm-mock-server/README.md)只用于可重复的故障注入。证据仅覆盖所测路径。新增端点、SDK、插件、工作进程、子任务提供方和传输方式各自需要准入与覆盖证据。原生请求成功不能证明 pi-ai 或外部订阅适配器也被覆盖。
+
+### CTR-DSH-011 · WTI/1 的 Harness 事件
+
+采用 Core CTR-WTC-001 协议附录的封闭记录。域内各生产者和原生会话代次分别登记独立流。Harness 的 `event.native` 仅含 `version,agentId,sessionId,trajectoryEpoch,seq,turn,step,invocationId,outcome` 与下表该类事实的附加字段。`version` 取 `"1"`。原生事件序号与从一开始的导出序号分开保留。序数使用十进制字符串。仅不适用或尚未取得的坐标可为空，缺少必需坐标时记缺口。处置枚举为 `OPEN`、`OK`、`ERROR`、`DENIED`、`CANCELLED`、`UNKNOWN` 和 `SYNTHETIC`。
+
+| 类别 | 阶段 | 附加原生字段 |
+|---|---|---|
+| `SESSION` | `OPEN EVENT FLUSH CLOSE` | `eventType,messageIds`。按原顺序保留每个插入标识。不适用时用空数组。逐事件绑定原始字节和位置。根截点不得虚构会话关闭。 |
+| `TRANSFER` | `SEND RECEIVE SETTLE` | `messageId,turnExecutionId`。发送方和接收方携带同一已签名交接。消息和执行产生后核对确切标识。 |
+| `MODEL` | `PREPARE SEND RECEIVE CHUNK SETTLE` | `provider,model,attemptOrdinal,retryOf,statusCode,offset`。每次尝试绑定自己的请求和实际响应字节。 |
+| `TOOL` | `ARGUMENTS POLICY ENTER INPUT OUTPUT RETURN PRESENT SETTLE` | `callId,toolName,channel,offset,attemptOrdinal,retryOf`。跟踪原始模型调用、生效调用和每个通道的字节位置。 |
+| `CHILD` | `RESERVE START SETTLE` | `childSessionId,runId,provider`。按每次激活核对身份。 |
+
+每次 WTI 交接前预留专用 `TRANSFER/SEND` 键，作为 `HANDOFF.body.senderKey`。每次发送只建一条 `HANDOFF` 边。对应 `TRANSFER/RECEIVE` 的 `parents=[[root,senderKey,root,eventKey,"HANDOFF",launchId,invocationId,"0"]]`。上游父因保留在发端。跨源重试另作预留。没有 WTI 对端时，`handoff=null` 不表示未外呼。模型或工具的每次尝试均分配新的原生调用标识，贯穿该次各阶段。尝试从一开始计数，`retryOf` 指向上次调用标识，首次为 null。记录外部处置及获准的实际响应字节，禁止伪造对端签章。
 
 ## 备选方案
 
@@ -141,7 +155,8 @@ Harness 维护者须针对确切构建批准保护配置、阻断语义、采集
 | ACC-DSH-007 | 分片检查后撤权，交付前断线，重放释放标识，恢复已擦除的归档，复用未保护历史 | 不泄露未授权字节，不复用释放许可，不签发完整证明 |
 | ACC-DSH-008 | 中途修改补丁、注册额外提供方、仅留空刷盘监听器、子任务在发布前失败 | 检查失败后不放行新效果。没有生命周期事件时仍留存未结预留或可证拒绝 |
 | ACC-DSH-009 | 将候选当最终封印重放、替换规范字节、更换接收方或在持有屏障时断线 | 拒绝不匹配的封套。阻止陈旧交付，记录不确定状态且不复用释放许可 |
-| ACC-DSH-010 | 实测真实模型、一个授权工具、下一次请求及受管读取器。另行注入流中断、工具调用和成功 | 真实效果与字节同独立观察一致。故障记录覆盖每次尝试。模拟不能使未测路径获得资格 |
+| ACC-DSH-010 | 实测两个智能体各自的 `main` 历史、真实模型、一个授权工具、下一次请求及受管读取器。另行注入流中断、工具调用和成功 | 真实效果与字节同独立观察一致。故障记录覆盖每次尝试。模拟不能使未测路径获得资格 |
+| ACC-DSH-011 | 交换重试回执、删除一个插入消息标识、复用发送预留或新增未声明字段 | 篡改记录逐一失败。未改事件能精确回到各自消息、物理尝试及来源字节 |
 
 后续实现还须验证真实插件资源释放、生命周期或事件类型变化时的两套 SDK 投影、可见行为变化的无密钥快照，以及启用保护前的跨仓 WTI/1 测试向量。
 
