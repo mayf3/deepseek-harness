@@ -26,12 +26,14 @@ Status: proposed
 
 #### 隔离路径原件字典
 
-每条流对应一个新建的 `agentId`、`sessionId=main` 和 `trajectoryEpoch`。来源进程在准入前分配独立的流和会话代次，写者任期仅为 1。每项事件只有一个同阶段的内联对象。小写 SHA-256 摘要覆盖原始字节，包含实际换行符。来源使用 `CONTROLLED` 分级，对象版本为 `1`，采用不带填充的 base64url 编码，每个分片最多 256 KiB。来源序号从一开始。原生 `seq` 是从零开始的 JSONL 事件位置，操作事件取关联的最近一次刷盘位置。首行写入前，尚未产生的坐标可以为空。
+每条流对应一个新建的 `agentId`、`sessionId=main` 和 `trajectoryEpoch`。准入前，来源进程为每个 Agent 分配一代工作进程（`processGeneration="1"`）和唯一的 `workerId`。来源进程将继承通道中报到的父子进程号与实际启动结果核对。只有这两个工作进程确已退出才能完成清点。安装方仅在排空后、首次签名操作前可以调取一次清点结果。该能力须经审计，在首次使用或收到任何来源请求时失效，请求失败也不例外。
+
+写者任期及来源序号从一开始。每个事件有一个同阶段的 `CONTROLLED` 对象，版本为 `1`。小写 SHA-256 摘要覆盖原始字节，包含实际换行符。账本以不带填充的 base64url 编码保存分片，每片最多 256 KiB。超过 960 KiB 事件预算的记录在传输时使用 `data=null`。读取包含引用的页面后，才能在 `["object",objectId,"1"]` 分区获取签名分片页。封印前须读完所有分片。清点结果分别为内联账本成员计算 `ledgerDigest`，为传输成员计算 `censusDigest`。后者用于核对 `membersDigest`。原生 `seq` 是从零开始的 JSONL 事件位置，操作事件取关联的最近一次刷盘位置。首行写入前，尚未产生的坐标可以为空。
 
 | 事件 | 对象字节 |
 |---|---|
 | SESSION OPEN / EVENT | 含 LF 的原始头行或单条未合并事件行。按流顺序拼接可以还原未压缩原件。 |
-| SESSION FLUSH / CLOSE | 前缀摘要、行数及输入消息 ID 的 JCS。工作进程退出后记录实际退出状态和最终文本摘要的 JCS。 |
+| SESSION FLUSH / CLOSE | 前缀摘要、行数及输入消息 ID 的 JCS。工作进程退出后记录进程分配、父子进程号、实际退出状态和最终文本摘要的 JCS。 |
 | TRANSFER RECEIVE / SEND | Core 投递载体 `{agentId,params,transition}` 或 Broker 载体 `{agentId,turnExecutionId,callId,params}` 的 JCS。摘要必须与签名的 `inputDigest` 一致。两次调用各有独立预留。 |
 | TRANSFER SETTLE | 相同交接对应的 RPC 响应的 JCS。首项投递在最终文本产生后结算。 |
 | MODEL PREPARE / SEND | 路由、模型与步骤的 JCS，随后是原生适配器最终发出的 UTF-8 POST 请求体。每次尝试分配新的调用 ID。 |

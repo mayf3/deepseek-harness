@@ -26,12 +26,14 @@ The [paired check](../../../../scripts/workflow-trace/protected.test.mjs) uses a
 
 #### Isolated material dictionary
 
-Each stream represents one fresh `agentId`, `sessionId=main` and `trajectoryEpoch`. The owner allocates a distinct stream and generation before admission. Epoch 1 is the only writer. Events have one inline object with the same stage. Its lowercase SHA-256 covers the original bytes, including any line ending. The source uses `CONTROLLED` classification, object version `1`, and unpadded base64url chunks of at most 256 KiB. Source sequence starts at one. Native `seq` is the zero-based JSONL event position or the latest flushed native event associated with an operation. Coordinates before the first native row can be null.
+Each stream represents one fresh `agentId`, `sessionId=main` and `trajectoryEpoch`. Before admission the owner assigns each Agent one worker generation (`processGeneration="1"`) with a unique `workerId`. It verifies the worker and parent process IDs on the inherited channel against the actual spawn. Only those two exited workers can complete the census. The installer can request this census once after drain and before the first signed operation. This audited capability expires on first use or any source request, including a failed one.
+
+Writer epoch and source sequence start at one. Each event owns one `CONTROLLED` object of version `1` at the same stage. Its lowercase SHA-256 covers the original bytes, including any line ending. The journal holds unpadded base64url chunks of at most 256 KiB. Records above the 960 KiB event budget carry `data=null` on the wire and expose signed pages in `["object",objectId,"1"]` only after the referencing page. Sealing requires all chunks. The census reports `ledgerDigest` over the inline journal members and `censusDigest` over transmitted members. Only the latter matches `membersDigest`. Native `seq` is the zero-based JSONL event position or the latest flushed event associated with an operation. Coordinates before the first row can be null.
 
 | Event | Object bytes |
 |---|---|
 | SESSION OPEN / EVENT | Exact header or one unpacked event line including LF. Concatenate them in stream order to recover the uncompressed artifact. |
-| SESSION FLUSH / CLOSE | JCS of the observed prefix digest, row count and input message ID, then JCS of actual exit status and final text digest after worker exit. |
+| SESSION FLUSH / CLOSE | JCS of the observed prefix digest, row count and input message ID, then JCS of the process assignment, owner and worker IDs, actual exit status and final text digest after worker exit. |
 | TRANSFER RECEIVE / SEND | JCS of the Core prompt carrier `{agentId,params,transition}` or the Broker carrier `{agentId,turnExecutionId,callId,params}`. Its digest must equal the signed `inputDigest`. The two calls have separate reservations. |
 | TRANSFER SETTLE | JCS of the corresponding RPC response, identified by the same handoff. The input transfer settles after the final text is known. |
 | MODEL PREPARE / SEND | JCS of route, model and step, then the final UTF-8 POST body from the native adapter. Every attempt receives a new invocation ID. |

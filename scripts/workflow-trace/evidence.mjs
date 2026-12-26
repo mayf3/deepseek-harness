@@ -6,6 +6,7 @@ import { binary, decode, digest, encode, equal, hash, live, requireFact, text, t
 
 const maxSession = 6 * 1024 * 1024
 const maxJournal = 64 * 1024 * 1024
+export const pageBudget = 960 * 1024
 const mask = constants.O_NOFOLLOW
 const traceKinds = ['SESSION', 'TRANSFER', 'MODEL', 'TOOL']
 const nullCoord = { seq: null, turn: null, step: null }
@@ -101,6 +102,17 @@ export function rawObject(record) {
   return bytes
 }
 
+/** WTI/1 hashes the transmitted member, never a rehydrated version of it. */
+export function wireEvent(event) {
+  if (encode(event).length + 1 <= pageBudget) return event
+  const objects = event.objects.map(object => ({
+    ...object, chunkMap: object.chunkMap.map(piece => ({ ...piece, data: null })),
+  }))
+  const row = { ...event, objects }
+  requireFact(encode(row).length + 1 <= pageBudget, 'RESOURCE_LIMIT')
+  return row
+}
+
 function object(stage, bytes, expiresAt, mediaType) {
   const chunkMap = []
   for (let offset = 0; offset < bytes.length; offset += 262144) {
@@ -144,6 +156,10 @@ export class Stream {
     this.agent = agent
     this.epoch = randomUUID()
     this.streamId = randomUUID()
+    this.worker = {
+      agentId: agent.agentId, streamId: this.streamId, trajectoryEpoch: this.epoch,
+      processGeneration: '1', workerId: randomUUID(),
+    }
     this.sessionRoot = join(agent.home, 'sessions')
     this.producer = {
       routeId: 'session/prompt', streamId: this.streamId, writerEpoch: '1', allowedFactKinds: traceKinds,
@@ -248,9 +264,13 @@ export class Stream {
       (row.kind === 'TOOL' && ['INPUT', 'OUTPUT'].includes(row.stage)))
     requireFact(equal(actual, observations), 'TRANSPORT_MISMATCH')
     verifyNative(this.#rows, events)
+    const closed = events.filter(e => e.kind === 'SESSION' && e.stage === 'CLOSE')
+    requireFact(closed.length === 1 && this.process && equal(
+      decode(rawObject(closed[0].objects[0])).process, this.process))
     return {
-      agentId: this.agent.agentId, trajectoryEpoch: this.epoch, streamId: this.streamId,
-      sessionSha256: digest(raw), rows, objects, censusDigest: hash(events.map(event => [event.eventKey, hash(event)])),
+      ...this.process, sessionSha256: digest(raw), rows, objects,
+      ledgerDigest: hash(events.map(event => [event.eventKey, hash(event)])),
+      censusDigest: hash(events.map(event => [event.eventKey, hash(wireEvent(event))])),
     }
   }
 }

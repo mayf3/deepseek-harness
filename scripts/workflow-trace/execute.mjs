@@ -63,7 +63,7 @@ class Run {
     this.attempts = []
     this.signal = AbortSignal.any([owner.abort.signal, AbortSignal.timeout(150000)])
     owner.control.commit({ kind: 'RESERVED', handoff: input.handoff, streamId: stream.streamId,
-      trajectoryEpoch: stream.epoch, processGeneration: randomUUID() })
+      worker: stream.worker })
   }
 
   check() {
@@ -95,12 +95,13 @@ class Run {
     this.stream.write('TOOL', stage, native, bytes, outcome)
   }
 
-  ready(ack) {
+  ready({ ack, worker }) {
     const { agentId } = this.input
     const policyDigest = hash({ version: 1, agentId, mode: 'native-allowlist',
       allowedCalls: [{ toolName, argumentEquals: { operation: verb } }] })
-    requireFact(this.phase === 'RESERVED' && equal(ack, { version: 1, agentId, policyDigest }))
-    this.owner.control.commit({ kind: 'READY', ack, streamId: this.stream.streamId })
+    requireFact(this.phase === 'RESERVED' && equal(ack, { version: 1, agentId, policyDigest })
+      && equal(worker, this.stream.process))
+    this.owner.control.commit({ kind: 'READY', ack, streamId: this.stream.streamId, worker })
     this.phase = 'READY'
     return true
   }
@@ -213,14 +214,14 @@ class Run {
     return true
   }
 
-  finish(result) {
+  finish(result, exit) {
     this.check()
     const { agentId, params, handoff } = this.input
     const last = this.stream.events.findLast(e => e.type === 'assistant/message').data.message
     requireFact(this.phase === 'DONE' && result.messageId === this.messageId
       && text(result.reply) && result.reply === last.content.map(block => block.text).join(''))
     this.stream.write('SESSION', 'CLOSE', { eventType: null, messageIds: [] },
-      encode({ exitCode: 0, signal: null, replyDigest: digest(Buffer.from(result.reply)) }), 'OK')
+      encode({ ...exit, process: this.stream.process, replyDigest: digest(Buffer.from(result.reply)) }), 'OK')
     const receipt = {
       ...result, turnExecutionId: params.turnExecutionId, agentId, sessionId: 'main', trajectoryEpoch: this.stream.epoch,
     }
@@ -266,12 +267,18 @@ export async function dispatch(owner, input, stream) {
   ]))
   const peer = channel(child.stdio[3], handlers)
   try {
+    requireFact(Number.isSafeInteger(child.pid) && child.pid > 0 && child.pid !== process.pid && !stream.process)
+    const assignment = { ...stream.worker, ownerGeneration: owner.ownerGeneration }
+    stream.process = { ...assignment, pid: child.pid, ownerPid: process.pid }
+    owner.control.commit({ kind: 'SPAWNED', streamId: stream.streamId, worker: stream.process })
     const result = await peer.call('run', { agentId, params, transition, coreRoot, deps: dependencies(),
-      model, baseURL, sessionRoot: stream.sessionRoot })
+      model, baseURL, sessionRoot: stream.sessionRoot, assignment })
     await peer.close()
     const [code, signal] = await exit
     requireFact(!failed && !busy && code === 0 && signal === null)
-    return run.finish(result)
+    const status = { exitCode: code, signal }
+    owner.control.commit({ kind: 'EXITED', streamId: stream.streamId, worker: stream.process, ...status })
+    return run.finish(result, status)
   } finally {
     peer.stop()
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')

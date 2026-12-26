@@ -1,5 +1,6 @@
 /** Private Harness authority. No socket listener, inherited environment configuration or public API. */
 import { readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { channel, inherited } from './ipc.mjs'
 import { Journal, Stream, flushDir, privateDirectory } from './evidence.mjs'
@@ -7,7 +8,7 @@ import { fixtures, measureBuild } from './installation.mjs'
 import { dispatch } from './execute.mjs'
 import { Reader } from './reader.mjs'
 import {
-  checkKey, digest, distinct, fields, hash, isId, issuer, live, ordinal, policy, requireFact, text,
+  checkKey, digest, distinct, equal, fields, hash, isId, issuer, live, ordinal, policy, requireFact, text,
 } from './wire.mjs'
 
 process.umask(0o077)
@@ -76,11 +77,16 @@ function start(cfg) {
   owner.custody = new Journal(join(store, 'checkpoint.ndjson'))
   owner.audit = new Journal(join(store, 'audit.ndjson'))
   owner.streams = agents.map(a => new Stream(config, a))
+  const workers = owner.streams.map(stream => stream.worker)
+  const ownerGeneration = randomUUID()
+  requireFact(distinct(workers.map(worker => worker.workerId)))
+  owner.ownerGeneration = ownerGeneration
   const catalog = { version: '1', sourceVersion: buildDigest, policyVersion: policy,
     producers: owner.streams.map(s => s.producer) }
   owner.catalog = catalog
   owner.control.commit({
     kind: 'OPEN', buildDigest, root: config.root, catalog, bind: hash(config.context),
+    workers, ownerGeneration, ownerPid: process.pid,
     agents: agents.map((a, i) => [a.agentId, a.principalId, owner.streams[i].epoch]),
     model: config.model, caDigest: digest(config.ca), publicKeys: owner.signer.keys, coreKeys: config.coreKeys,
   })
@@ -91,7 +97,8 @@ function start(cfg) {
   owner.broker = input => peer.call('broker', input)
   owner.verify = verify
   owner.reader = new Reader(owner)
-  return { keys: owner.signer.keys, catalog, buildDigest }
+  owner.inspection = randomUUID()
+  return { keys: owner.signer.keys, catalog, buildDigest, workers, ownerGeneration, inspection: owner.inspection }
 }
 
 async function prompt(input) {
@@ -114,11 +121,18 @@ async function prompt(input) {
 function census() {
   const control = owner.control.read()
   requireFact(owner.config.buildDigest === measureBuild(owner.config.coreRoot))
-  const streams = owner.streams.map(s => {
+  const [open] = control
+  requireFact(control.length === 1 + 6 * owner.streams.length && open.kind === 'OPEN'
+    && open.ownerGeneration === owner.ownerGeneration && open.ownerPid === process.pid
+    && equal(open.workers, owner.streams.map(s => s.worker)))
+  const streams = owner.streams.map((s, index) => {
     const rows = control.filter(row => row.streamId === s.streamId)
     const snapshot = s.verify()
-    requireFact(rows.map(row => row.kind).join(',') === 'RESERVED,READY,MINT,CLOSED'
-      && rows.at(-1).digest === hash(snapshot))
+    requireFact(rows.map(row => row.kind).join(',') === 'RESERVED,SPAWNED,READY,MINT,EXITED,CLOSED'
+      && rows[0] === control[1 + index * 6] && equal(rows[0].worker, open.workers[index])
+      && [1, 2, 4].every(i => equal(rows[i].worker, s.process))
+      && equal(s.process, { ...rows[0].worker, pid: snapshot.pid, ownerPid: process.pid, ownerGeneration: open.ownerGeneration })
+      && rows[4].exitCode === 0 && rows[4].signal === null && rows.at(-1).digest === hash(snapshot))
     return snapshot
   })
   return { streams, checkpointDigest: hash([owner.catalog, control, streams]) }
@@ -143,8 +157,31 @@ function verify() {
 }
 
 const peer = channel(inherited(), {
-  start, prompt, drain, verify,
-  request: (input, guard) => owner.reader.request(input, guard),
+  start, prompt, drain,
+  // Installer-only, single-use census before any source read. The reader's
+  // internal custody checks continue on every subsequent signed operation.
+  verify(inspection, onSend) {
+    requireFact(owner.state === 'FENCED' && isId(inspection) && owner.inspection === inspection)
+    owner.inspection = null
+    const result = verify()
+    const record = { releaseId: randomUUID(), bind: hash(owner.config.context), digest: hash(result) }
+    owner.audit.commit({ ...record, kind: 'INSPECTION_ADMIT' })
+    owner.inspecting = true
+    onSend(() => {
+      requireFact(owner.state === 'FENCED' && owner.active())
+      live(owner.config.expiresAt)
+    }, delivered => {
+      owner.inspecting = false
+      if (!delivered) owner.state = 'FAULT'
+      owner.audit.commit({ ...record, kind: delivered ? 'INSPECTION_SENT' : 'UNKNOWN' })
+    })
+    return result
+  },
+  request(input, guard) {
+    owner.inspection = null
+    requireFact(!owner.inspecting)
+    return owner.reader.request(input, guard)
+  },
   close() {
     requireFact(owner.state !== 'RUNNING')
     owner.reader?.shutdown()

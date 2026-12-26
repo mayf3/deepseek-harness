@@ -1,5 +1,6 @@
 /** Signed final snapshots over a fenced, single-root census. Every disclosure is single-use. */
 import { randomUUID } from 'node:crypto'
+import { pageBudget, wireEvent } from './evidence.mjs'
 import {
   compare, distinct, encode, equal, fields, fresh, hash, isDigest, isId, live, ordinal, policy,
   profile, requireFact, text, timestamp, verified,
@@ -16,7 +17,28 @@ const methods = {
 }
 
 function paginate(stream, sourceSnapshotId, pages) {
-  const events = stream.log.read()
+  function register(cursor, partition, index, items, nextCursor) {
+    requireFact(!pages.has(cursor))
+    const body = {
+      sourceSnapshotId, partition, firstOrdinal: String(index), itemCount: String(items.length), items, nextCursor,
+    }
+    pages.set(cursor, { ...body, pageDigest: hash(body) })
+  }
+  const events = stream.log.read().map(event => {
+    const member = wireEvent(event)
+    if (member !== event) {
+      for (const { objectId, sourceVersion, chunkMap } of event.objects) {
+        const partition = ['object', objectId, sourceVersion]
+        let cursor = objectId
+        for (const [index, chunk] of chunkMap.entries()) {
+          const next = index + 1 < chunkMap.length ? randomUUID() : null
+          register(cursor, partition, index, [chunk], next)
+          cursor = next
+        }
+      }
+    }
+    return member
+  })
   const partition = [stream.streamId, '1']
   const first = randomUUID()
   let cursor = first
@@ -26,15 +48,12 @@ function paginate(stream, sourceSnapshotId, pages) {
     while (i + items.length < events.length) {
       const row = events[i + items.length]
       size += encode(row).length + 1
-      if (size > 960 * 1024) break
+      if (size > pageBudget) break
       items.push(row)
     }
     requireFact(items.length || !events.length, 'RESOURCE_LIMIT')
     const nextCursor = i + items.length < events.length ? randomUUID() : null
-    const body = {
-      sourceSnapshotId, partition, firstOrdinal: String(i), itemCount: String(items.length), items, nextCursor,
-    }
-    pages.set(cursor, { ...body, pageDigest: hash(body) })
+    register(cursor, partition, i, items, nextCursor)
     if (!nextCursor) break
     cursor = nextCursor
     i += items.length
@@ -192,6 +211,11 @@ export class Reader {
       const page = cut.pages.get(args.cursor)
       requireFact(page && cut.allowed.has(args.cursor) && equal(page.partition, args.partition))
       if (page.nextCursor) cut.allowed.add(page.nextCursor)
+      if (page.partition.length === 2) {
+        for (const event of page.items) for (const object of event.objects) {
+          if (object.chunkMap[0]?.data === null) cut.allowed.add(object.objectId)
+        }
+      }
       cut.read.add(args.cursor)
       result = page
     } else if (action === 'seal') result = seal(owner, cut, args)

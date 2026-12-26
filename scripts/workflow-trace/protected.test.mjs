@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,7 +17,7 @@ const fromCore = name => import(join(coreRoot, 'packages/workflow-trace-source/s
 const { createSigner, verifyWithKey } = await fromCore('trust')
 const { requestFor, validatePage, pageRange, validateVector } = await fromCore('protocol')
 const { hash: coreHash } = await fromCore('wire')
-const { inlineBytes } = await import(join(coreRoot, 'packages/workflow-trace-reader/src/content.js'))
+const { inlineBytes, objectVerifier } = await import(join(coreRoot, 'packages/workflow-trace-reader/src/content.js'))
 
 test('control values reject lossy or ambiguous bytes', () => {
   for (const value of ['{"x":1,"x":2}', '-0', '1.0', '1e0', '9007199254740992', '"\\ud800"', '\ufeff{}']) {
@@ -28,7 +28,7 @@ test('control values reject lossy or ambiguous bytes', () => {
   assert.equal(hash(value), coreHash(value))
 })
 
-async function trial(t, fault = '') {
+async function trial(t, fault = '', large = false) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-protected-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const cert = realpathSync(join(process.env.WTI_EPHEMERAL_TLS, 'cert.pem'))
@@ -121,13 +121,15 @@ async function trial(t, fault = '') {
     await assert.rejects(client.verify())
     return
   }
-  const { keys, catalog } = await client.start(install)
+  const { keys, catalog, workers, ownerGeneration } = await client.start(install)
+  assert.deepEqual(workers.map(w => w.agentId), agents.map(a => a.agentId))
+  assert.notEqual(workers[0].workerId, workers[1].workerId)
   const upstream = []
   const prompts = []
   for (const { agentId, principalId, cwd } of agents) {
     const params = {
       sessionId: 'main', cwd, turnExecutionId: randomUUID(),
-      contentBlocks: [{ type: 'text', text: 'Submit one approved result.' }],
+      contentBlocks: [{ type: 'text', text: 'Submit one approved result.' + (large ? '测'.repeat(262144) : '') }],
       messageOrigin: { kind: 'workflow_execution', workflowInstanceId: root[2], nodeVisitId: randomUUID(),
         attemptId: 'wfeat-' + digest(Buffer.from(agentId)).slice(0, 24) },
     }
@@ -168,20 +170,43 @@ async function trial(t, fault = '') {
       return
     }
     const receipt = await client.prompt(body)
+    assert.equal(receipt.trajectoryEpoch, workers[index].trajectoryEpoch)
     assert.equal(receipt.reply, 'ok')
     prompts.push(body)
     upstream.push(hash(handoff))
     index++
   }
+  if (fault === 'release-process') {
+    const path = join(store, 'control.ndjson')
+    const records = readFileSync(path, 'utf8').trim().split('\n')
+    const position = records.findIndex(row => JSON.parse(row).record.kind === 'SPAWNED')
+    assert.ok(position > 0 && records[position].includes(workers[0].workerId))
+    records[position] = records[position].replace(workers[0].workerId, workers[1].workerId)
+    writeFileSync(path, records.join('\n') + '\n')
+    await assert.rejects(client.drain())
+    await assert.rejects(client.verify())
+    return
+  }
   const { checkpointDigest } = await client.drain()
   await assert.rejects(client.prompt(prompts[0]))
   assert.equal(requests.length, 5)
   assert.equal(calls.length, 2)
-  const { streams } = await client.verify()
-  assert.equal(streams.length, 2)
-  assert.notEqual(streams[0].trajectoryEpoch, streams[1].trajectoryEpoch)
-  assert.deepEqual(streams.flatMap(s => s.objects.filter(o => o.kind === 'MODEL' && o.stage === 'SEND')
-    .map(o => o.sha256)), requests.map(digest))
+  const streams = fault === 'release-unknown' ? null : (await client.verify()).streams
+  if (streams) {
+    await assert.rejects(client.verify())
+    assert.equal(streams.length, 2)
+    assert.notEqual(streams[0].trajectoryEpoch, streams[1].trajectoryEpoch)
+    for (const [i, stream] of streams.entries()) {
+      assert.equal(stream.ownerGeneration, ownerGeneration)
+      assert.equal(stream.ownerPid, child.pid)
+      assert.ok(stream.pid > 0 && stream.pid !== child.pid)
+      assert.equal(stream.processGeneration, '1')
+      assert.equal(stream.workerId, workers[i].workerId)
+      assert.equal(stream.censusDigest === stream.ledgerDigest, !large)
+    }
+    assert.deepEqual(streams.flatMap(s => s.objects.filter(o => o.kind === 'MODEL' && o.stage === 'SEND')
+      .map(o => o.sha256)), requests.map(digest))
+  }
   const barrierId = randomUUID()
   const scope = { ...context, deliveryId: randomUUID() }
   const prepare = (action, args, actor = scope) =>
@@ -198,6 +223,7 @@ async function trial(t, fault = '') {
   const invalid = prepare('openInstanceSnapshot', args).body
   await assert.rejects(receive(source.sign({ ...invalid, args: { ...args, other: true } })))
   const { candidate, manifest } = await receive(req)
+  await assert.rejects(client.verify())
   assert.deepEqual(manifest.catalog, catalog)
   assert.equal(manifest.closure.checkpointDigest, checkpointDigest)
   await assert.rejects(receive(req))
@@ -206,7 +232,7 @@ async function trial(t, fault = '') {
   const { sourceSnapshotId, manifestDigest, catalogDigest } = body
   const events = []
   const ranges = []
-  for (const p of manifest.partitions) {
+  for (const [index, p] of manifest.partitions.entries()) {
     const partition = [p.streamId, p.writerEpoch]
     let cursor = p.cursor
     const records = []
@@ -221,11 +247,19 @@ async function trial(t, fault = '') {
       cursor = page.nextCursor
     } while (cursor)
     assert.equal(p.membersDigest, coreHash(records.map(e => [e.eventKey, coreHash(e)])))
+    if (streams) assert.equal(p.membersDigest, streams[index].censusDigest)
     events.push(...records)
   }
+  const detached = []
   for (const event of events) {
-    for (const object of event.objects) assert.ok(!inlineBytes(object).includes(modelKey))
+    for (const object of event.objects) {
+      if (object.chunkMap[0]?.data === null) detached.push(object)
+      else assert.ok(!inlineBytes(object).includes(modelKey))
+    }
   }
+  assert.equal(detached.length > 0, large)
+  assert.deepEqual(events.filter(e => e.kind === 'SESSION' && e.stage === 'CLOSE').map(e =>
+    decode(inlineBytes(e.objects[0])).process.workerId), workers.map(w => w.workerId))
   assert.deepEqual(events.filter(e => e.kind === 'MODEL' && e.stage === 'SEND').map(e => {
     const chunks = events.filter(r => r.kind === 'MODEL' && r.stage === 'CHUNK' && r.native.invocationId === e.native.invocationId)
     return Buffer.concat(chunks.flatMap(c => c.objects[0].chunkMap.map(m => binary(m.data)))).toString()
@@ -237,6 +271,35 @@ async function trial(t, fault = '') {
   validateVector(vector, barrierId, root, 'harness', candidate)
   const sealArgs = { sourceSnapshotId, mode: 'FINAL', catalogDigest, manifestDigest, vector,
     barrierVectorDigest: coreHash(vector), closureDigest: hash('test-coordinator') }
+  if (large) {
+    await assert.rejects(receive(prepare('seal', sealArgs)))
+    assert.ok(detached.some(object => Number(object.byteLength) > 786432))
+    for (const object of detached) {
+      const verifier = objectVerifier(object, Date.now())
+      const partition = ['object', object.objectId, object.sourceVersion]
+      let cursor = object.objectId
+      let count = 0
+      const payload = []
+      do {
+        const input = { sourceSnapshotId, partition, cursor }
+        if (!count) {
+          await assert.rejects(receive(prepare('readPartition', { ...input, partition: ['object', object.objectId, '2'] })))
+        }
+        const page = await receive(prepare('readPartition', input))
+        validatePage(page, input, count)
+        assert.equal(page.items.length, 1)
+        ranges.push(pageRange('harness', page))
+        payload.push(verifier.add(page.items[0]))
+        cursor = page.nextCursor
+        count++
+      } while (cursor)
+      assert.equal(verifier.finish(), BigInt(object.byteLength))
+      assert.equal(count, object.chunkMap.length)
+      const bytes = Buffer.concat(payload)
+      assert.ok(!bytes.includes(modelKey))
+      if (object.stage === 'SEND') assert.ok(requests.some(req => req.equals(bytes)))
+    }
+  }
   const { seal } = await receive(prepare('seal', sealArgs))
   assert.equal(verifyWithKey(seal, 'SEAL', keys.SEAL).localProofDigest, hash(candidate))
   await assert.rejects(receive(prepare('seal', { ...sealArgs, closureDigest: hash('other') })))
@@ -250,6 +313,8 @@ async function trial(t, fault = '') {
   if (fault === 'release-unknown') {
     await receive(prepare('release', { sourceSnapshotId, holdId, outcome: 'UNKNOWN' }))
     await assert.rejects(receive(prepare('hold', release)))
+    await assert.rejects(receive(prepare('openInstanceSnapshot', args)))
+    await assert.rejects(client.verify())
     return
   }
   if (fault === 'release-disconnect') {
@@ -262,7 +327,7 @@ async function trial(t, fault = '') {
   await assert.rejects(receive(prepare('hold', release)))
   await receive(prepare('release', { sourceSnapshotId, holdId, outcome: 'DELIVERED' }))
   await assert.rejects(receive(prepare('release', { sourceSnapshotId, holdId, outcome: 'DELIVERED' })))
-  const onPage = await receive(prepare('hold', { ...release, range: ranges[0] }))
+  const onPage = await receive(prepare('hold', { ...release, range: ranges.at(-1) }))
   await receive(prepare('release', { sourceSnapshotId, holdId: onPage.holdId, outcome: 'ABORTED' }))
   appendFileSync(join(store, streams[0].streamId + '.ndjson'), 'x')
   await assert.rejects(client.verify())
@@ -270,10 +335,12 @@ async function trial(t, fault = '') {
 }
 
 test('two built CLI turns preserve physical requests, 503 retry, native logs and broker calls', trial)
+test('large native objects require signed detached pages before sealing', t => trial(t, '', true))
 for (const fault of ['build', 'handoff', 'wrong-transition', 'hidden', 'credential', 'truncated', 'disconnect']) {
   test('denies ' + fault + ' before any broker effect', t => trial(t, fault))
 }
 
 test('preserves an unresolved broker operation without replaying it', t => trial(t, 'lost-ack'))
+test('a substituted worker identity cannot be fenced', t => trial(t, 'release-process'))
 test('unknown release outcome prevents later disclosure', t => trial(t, 'release-unknown'))
 test('channel loss records uncertainty before exit', t => trial(t, 'release-disconnect'))

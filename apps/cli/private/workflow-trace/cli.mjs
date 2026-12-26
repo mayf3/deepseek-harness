@@ -22,8 +22,10 @@ const control = channel(inherited(), {
 process.umask(0o077)
 
 async function execute(config) {
-  const { coreRoot, deps, agentId, params, transition, model, baseURL, sessionRoot } = config
+  const { coreRoot, deps, agentId, params, transition, model, baseURL, sessionRoot, assignment } = config
   requireFact(process.env.DSH_AGENT_ID === agentId && process.cwd() === params.cwd && params.sessionId === 'main')
+  requireFact(assignment.agentId === agentId && assignment.processGeneration === '1')
+  const worker = { ...assignment, pid: process.pid, ownerPid: process.ppid }
   const { Context } = await import(deps.cordis)
   const { defineTool } = await import(deps['dsh-tools'])
   const { DeepSeekAdapter, resolveAdapterOptions } = await import(deps['dsh-llm-deepseek'])
@@ -55,7 +57,8 @@ async function execute(config) {
   const identity = service => service?.[Symbol.for('cordis.original')] ?? service
   let disposing = false
   const expectBound = () => {
-    requireFact(!disposing && !invalid && control.active() && process.env.DSH_AGENT_ID === agentId)
+    requireFact(!disposing && !invalid && control.active() && process.env.DSH_AGENT_ID === agentId
+      && worker.ownerPid === process.ppid)
     if (ready) {
       requireFact(equal(ctx.llm.listProviders().map(route => route.id), [provider])
         && ctx.tools.get(toolName) && ctx.get('codeRuntime') === undefined && ctx.get('subagents') === undefined)
@@ -194,7 +197,7 @@ async function execute(config) {
     requireFact(ack.agentId === agentId && ack.policyDigest === hash(unsigned))
     ready = true
     expectBound()
-    await control.call('ready', ack)
+    await control.call('ready', { ack, worker })
     const settings = { cwd: params.cwd, provider, model, maxTokens: 2048 }
     const seam = createSessionSeam({
       ctx, settings,
