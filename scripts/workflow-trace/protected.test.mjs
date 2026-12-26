@@ -13,11 +13,11 @@ import { connectHarness, measureBuild } from './client.mjs'
 import { binary, compare, decode, digest, hash, profile } from './wire.mjs'
 
 const coreRoot = realpathSync(process.env.WTI_CORE_ROOT)
-const fromCore = name => import(join(coreRoot, 'packages/workflow-trace-source/src', name + '.js'))
+const fromCore = name => import(join(coreRoot, 'packages/broker/src/capabilities/workflow/trace-wire', name + '.js'))
 const { createSigner, verifyWithKey } = await fromCore('trust')
 const { requestFor, validatePage, pageRange, validateVector } = await fromCore('protocol')
 const { hash: coreHash } = await fromCore('wire')
-const { inlineBytes, objectVerifier } = await import(join(coreRoot, 'packages/workflow-trace-reader/src/content.js'))
+const { inlineBytes, objectVerifier } = await import(join(coreRoot, 'packages/execution-history/src/workflow-trace-reader/content.js'))
 
 test('control values reject lossy or ambiguous bytes', () => {
   for (const value of ['{"x":1,"x":2}', '-0', '1.0', '1e0', '9007199254740992', '"\\ud800"', '\ufeff{}']) {
