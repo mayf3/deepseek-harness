@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, parse, resolve } from 'node:path'
+import { basename, dirname, join, parse, resolve } from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
@@ -12,15 +12,24 @@ import { readImageFile, saveImageFile } from '../src/store.ts'
 const fsControl = vi.hoisted(() => ({
   readSignals: [] as AbortSignal[],
   syncedDirectories: [] as string[],
+  failAncestor: undefined as { path: string; code: string } | undefined,
+  failStatAt: undefined as string | undefined,
   failOpenFor: undefined as string | undefined,
   failNextMarkerWrite: false,
   failRenameWith: undefined as string | undefined,
   holdMarkerWrite: undefined as { promise: Promise<void>; release: () => void; armed: boolean } | undefined,
 }))
 
+// Only a failing directory-open fixture needs the POSIX branch on Windows.
+// Real saves and all other filesystem calls use the actual host.
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>()
+  return { ...actual, platform: () => fsControl.failAncestor === undefined ? actual.platform() : 'linux' }
+})
+
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
-  const isMarkerPath = (path: unknown): boolean => String(path).endsWith('/.unproven-home')
+  const isMarkerPath = (path: unknown): boolean => basename(String(path)) === '.unproven-home'
   return {
     ...actual,
     readFile(...args: Parameters<typeof actual.readFile>): ReturnType<typeof actual.readFile> {
@@ -53,7 +62,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       }
       return actual.rename(...args)
     },
+    stat(...args: Parameters<typeof actual.stat>) {
+      if (fsControl.failStatAt === String(args[0])) {
+        return Promise.reject(Object.assign(new Error('cannot inspect home'), { code: 'EIO' }))
+      }
+      return actual.stat(...args)
+    },
     async open(...args: Parameters<typeof actual.open>): ReturnType<typeof actual.open> {
+      const failure = fsControl.failAncestor
+      if (failure !== undefined && args[1] === constants.O_RDONLY && String(args[0]) === failure.path) {
+        fsControl.failAncestor = undefined
+        throw Object.assign(new Error('ancestor open failed'), { code: failure.code })
+      }
       if (fsControl.failOpenFor !== undefined && args[1] === constants.O_RDONLY && String(args[0]) === fsControl.failOpenFor) {
         throw Object.assign(new Error('injected ancestor sync failure'), { code: 'ENOENT' })
       }
@@ -100,6 +120,8 @@ function parentChainToRoot(path: string): string[] {
 }
 
 afterEach(async () => {
+  fsControl.failAncestor = undefined
+  fsControl.failStatAt = undefined
   fsControl.failOpenFor = undefined
   fsControl.failNextMarkerWrite = false
   fsControl.failRenameWith = undefined
@@ -270,7 +292,7 @@ describe('local attachment store', () => {
     }
   })
 
-  it.skipIf(process.platform === 'win32')('leaves no unproven marker behind a fully proven created home', async () => {
+  it('leaves no unproven marker behind a fully proven created home', async () => {
     const top = await mkdtemp(join(tmpdir(), 'dsh-attachment-'))
     roots.push(top)
     const home = join(top, 'home')
@@ -282,7 +304,7 @@ describe('local attachment store', () => {
     await expect(stat(join(home, '.unproven-home'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it.skipIf(process.platform === 'win32')('removes the staged home when its unproven marker cannot be written', async () => {
+  it('removes the staged home when its unproven marker cannot be written', async () => {
     const top = await mkdtemp(join(tmpdir(), 'dsh-attachment-'))
     roots.push(top)
     const home = join(top, 'home')
@@ -611,6 +633,74 @@ describe('local attachment store', () => {
 
     await expect(saveImageFile(storageRoot, { data: PNG, mediaType: 'image/png' }, LIMITS))
       .rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('refuses an unreadable home and retries a pending proof before returning a reference', async () => {
+    const storageRoot = await root()
+    const home = dirname(dirname(storageRoot))
+    const marker = join(home, '.unproven-home')
+    await writeFile(marker, '')
+    const save = () => saveImageFile(storageRoot, { data: PNG, mediaType: 'image/png' }, LIMITS)
+    fsControl.failStatAt = home
+    await expect(save()).rejects.toMatchObject({ code: 'EIO' })
+    fsControl.failStatAt = undefined
+    fsControl.failAncestor = { path: dirname(home), code: 'EACCES' }
+    await expect(save()).rejects.toMatchObject({ code: 'EACCES' })
+    expect(await readFile(marker, 'utf8')).toBe('')
+    const ref = await save()
+    await expect(stat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readImageFile(storageRoot, ref)).resolves.toEqual({ ref, data: PNG })
+  })
+
+  it('only tolerates permission errors above an already established home', async () => {
+    const storageRoot = await root()
+    const path = dirname(dirname(dirname(storageRoot)))
+    const save = () => saveImageFile(storageRoot, { data: PNG, mediaType: 'image/png' }, LIMITS)
+    fsControl.failAncestor = { path, code: 'EIO' }
+    await expect(save()).rejects.toMatchObject({ code: 'EIO' })
+    fsControl.failAncestor = { path, code: 'EPERM' }
+    const ref = await save()
+    expect(fsControl.failAncestor).toBeUndefined()
+    await expect(readImageFile(storageRoot, ref)).resolves.toEqual({ ref, data: PNG })
+  })
+
+  it.each(['EEXIST', 'ENOTEMPTY', 'EPERM', 'EIO'])('handles a %s rename according to the host contract', async (code) => {
+    const top = dirname(dirname(await root()))
+    const home = join(top, 'new', 'home')
+    const storageRoot = join(home, 'attachments', 'v1')
+    fsControl.failRenameWith = code
+    const save = saveImageFile(storageRoot, { data: PNG, mediaType: 'image/png' }, LIMITS)
+    if (code === 'EIO' || (code === 'EPERM' && process.platform !== 'win32')) {
+      await expect(save).rejects.toMatchObject({ code })
+      await expect(stat(home)).rejects.toMatchObject({ code: 'ENOENT' })
+      return
+    }
+    const ref = await save
+    await expect(readImageFile(storageRoot, ref)).resolves.toEqual({ ref, data: PNG })
+    await expect(stat(join(top, 'new', '.unproven-home'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('adopts the winning home after concurrent publication and preserves both writes', async () => {
+    const top = dirname(dirname(await root()))
+    const home = join(top, 'shared')
+    const storageRoot = join(home, 'attachments', 'v1')
+    const save = () => saveImageFile(storageRoot, { data: PNG, mediaType: 'image/png' }, LIMITS)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    fsControl.holdMarkerWrite = { promise: gate, release, armed: true }
+    const earlier = save()
+    try {
+      await vi.waitFor(() => { expect(fsControl.holdMarkerWrite?.armed).toBe(false) })
+      const winner = await save()
+      release()
+      const ref = await earlier
+      expect(ref).toEqual(winner)
+      await expect(readImageFile(storageRoot, ref)).resolves.toEqual({ ref, data: PNG })
+      await expect(stat(join(home, '.unproven-home'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      release()
+      await earlier
+    }
   })
 
   it('publishes one private content-addressed object and deduplicates equal bytes', async () => {

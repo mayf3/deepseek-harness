@@ -1,6 +1,7 @@
 /** Content-addressed, owner-private local attachment storage. */
 
 import { createHash, randomUUID } from 'node:crypto'
+import { platform } from 'node:os'
 import { constants } from 'node:fs'
 import { chmod, link, mkdir, open, readFile, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, parse, resolve } from 'node:path'
@@ -86,7 +87,7 @@ export async function validateImageFile(input: SaveImageAttachment, limits: Imag
  */
 async function syncDirectory(path: string): Promise<void> {
   /* v8 ignore next -- Windows cannot open directory handles; NTFS metadata journaling owns entry durability there. */
-  if (process.platform === 'win32') return
+  if (platform() === 'win32') return
   /* v8 ignore start -- Windows cannot exercise directory fsync; POSIX behavior tests enforce this peer. */
   const handle = await open(path, constants.O_RDONLY)
   try {
@@ -107,9 +108,10 @@ function isENOENT(error: unknown): boolean {
 
 function isEntryConflict(error: unknown): boolean {
   /* Windows reports an occupied rename target as EPERM rather than ENOTEMPTY. */
-  /* v8 ignore next -- win32-only branch; the Linux coverage lane never exercises it. */
-  if (process.platform === 'win32') return error instanceof Error && 'code' in error && (error.code === 'EEXIST' || error.code === 'ENOTEMPTY' || error.code === 'EPERM')
-  return error instanceof Error && 'code' in error && (error.code === 'EEXIST' || error.code === 'ENOTEMPTY')
+  return error instanceof Error && 'code' in error && (
+    error.code === 'EEXIST' || error.code === 'ENOTEMPTY'
+    || (error.code === 'EPERM' && platform() === 'win32')
+  )
 }
 
 /** Whether one directory carries an unproven-entry witness. */
