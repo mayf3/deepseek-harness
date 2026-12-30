@@ -13,6 +13,8 @@
 - button "View options":
   - img
 - button "Unread only"
+- button "Running only":
+  - img
 - button "Board"
 - button "Add workspace":
   - img

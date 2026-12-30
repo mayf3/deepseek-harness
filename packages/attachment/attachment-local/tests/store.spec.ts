@@ -355,7 +355,7 @@ describe('local attachment store', () => {
     fsControl.holdMarkerWrite = { promise: gate, release, armed: true }
     try {
       const first = saveImageFile(storageRoot, { data: PNG, mediaType: 'image/png' }, LIMITS)
-      await vi.waitFor(() => expect(fsControl.holdMarkerWrite?.armed).toBe(false))
+      await vi.waitFor(() => { expect(fsControl.holdMarkerWrite?.armed).toBe(false) })
 
       // The second save must not observe an unmarked home and return an
       // unproven reference: it either sees no home (staged creation) and
@@ -413,7 +413,7 @@ describe('local attachment store', () => {
     fsControl.holdMarkerWrite = { promise: gate, release, armed: true }
     try {
       const first = saveImageFile(storageRoot, { data: PNG, mediaType: 'image/png' }, LIMITS)
-      await vi.waitFor(() => expect(fsControl.holdMarkerWrite?.armed).toBe(false))
+      await vi.waitFor(() => { expect(fsControl.holdMarkerWrite?.armed).toBe(false) })
 
       await expect(saveImageFile(storageRoot, { data: PNG, mediaType: 'image/png' }, LIMITS))
         .rejects.toMatchObject({ code: 'EACCES' })
@@ -456,7 +456,7 @@ describe('local attachment store', () => {
     fsControl.syncedDirectories.length = 0
     try {
       const first = saveImageFile(storageRootA, { data: PNG, mediaType: 'image/png' }, LIMITS)
-      await vi.waitFor(() => expect(fsControl.holdMarkerWrite?.armed).toBe(false))
+      await vi.waitFor(() => { expect(fsControl.holdMarkerWrite?.armed).toBe(false) })
 
       // The concurrent save publishes the shared chain for home-b and
       // completes with a fully proven reference.

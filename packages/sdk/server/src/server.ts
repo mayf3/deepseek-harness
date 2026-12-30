@@ -127,7 +127,7 @@ export class HarnessSdkJsonRpcServer {
         : policy === undefined
           || policy.agentId !== this.nativeToolPolicyAck.agentId
           || policy.policyDigest !== this.nativeToolPolicyAck.policyDigest
-          || policy.version !== this.nativeToolPolicyAck.version) {
+          || !Object.is(policy.version, this.nativeToolPolicyAck.version)) {
         throw new Error('initialize nativeToolPolicy cannot change within a process generation')
       }
     } else if (params.nativeToolPolicy !== undefined) {

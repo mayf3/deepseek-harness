@@ -1478,6 +1478,22 @@ describe('automatic listener and loader composition', () => {
     expect(compact.calls).toHaveLength(1)
   })
 
+  it('defers pressure until the routed request when configured for pre-request', async () => {
+    const ctx = createContext()
+    const compact = new TestCompactionEngine(ctx, {
+      auto: 'pre-request',
+      thresholdRatio: 0.5,
+      retainTokens: 180,
+    })
+    const log = conversation(4)
+    const owner = agent(log, MODEL)
+    await preStep(ctx, owner)
+    expect(compact.calls).toHaveLength(0)
+    await agentEvents(ctx, owner).serial('agent/pre-request', { turn: 1, step: 1, signal: SIGNAL })
+    expect(log.events.some(event => event.type === 'compaction/summary')).toBe(true)
+    expect(compact.calls).toHaveLength(1)
+  })
+
   it('skips pre-step pressure when the step signal is already aborted', async () => {
     const ctx = createContext()
     const compact = new TestCompactionEngine(ctx, {

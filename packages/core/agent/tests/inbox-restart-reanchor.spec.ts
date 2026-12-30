@@ -75,7 +75,7 @@ describe('#1386 inbox restart re-anchor', () => {
       { type: 'agent/inbox/spliced', seq: 3, data: { target: 'next-turn', start: 0, inserted: [{ id: 'dup' }] } },
     ]
     expect(() => new Inbox(fakeSession(events), { inserted() {}, discarded() {}, claimed() {} }))
-      .toThrowError(/invalid persisted inbox splice at session seq 3/)
+      .toThrow(/invalid persisted inbox splice at session seq 3/)
   })
 
   it('GREEN: a pure-deletion bounds failure AFTER an accepted splice still fails closed (no blanket skip)', () => {
@@ -85,7 +85,7 @@ describe('#1386 inbox restart re-anchor', () => {
       { type: 'agent/inbox/spliced', seq: 2, data: { target: 'next-step', start: 5, removedCount: 2, inserted: [] } },
     ]
     expect(() => new Inbox(fakeSession(events), { inserted() {}, discarded() {}, claimed() {} }))
-      .toThrowError(/invalid persisted inbox splice at session seq 2/)
+      .toThrow(/invalid persisted inbox splice at session seq 2/)
   })
 
   it('GREEN: UNKNOWN no-replay — the skipped claim never resurrects the dead-process message as deliverable input', () => {
