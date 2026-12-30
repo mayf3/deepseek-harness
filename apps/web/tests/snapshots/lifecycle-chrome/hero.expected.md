@@ -8,15 +8,19 @@
 - button "Search sessions":
   - img
 - textbox "Search sessions..."
+- button "Select sessions":
+  - img
 - button "View options":
   - img
+- button "Unread only"
+- button "Board"
 - button "Add workspace":
   - img
 - tree "Sessions":
   - treeitem "workspace" [expanded]:
     - img
     - text: workspace
-  - treeitem "New Session" [selected]
+  - treeitem "New Session" [level=1] [selected]
 - button "Settings":
   - img
   - text: Settings

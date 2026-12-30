@@ -158,12 +158,10 @@ describe('web e2e: message IconActions and clocks on settled history', () => {
     const sourceRow = page.locator('[role="treeitem"][aria-selected="true"]')
     const rowBox = await sourceRow.boundingBox()
     if (rowBox === null) throw new Error('fork source row has no layout box')
-    const actionButton = sourceRow.locator('button[aria-label^="Session actions for "]')
     await sourceRow.hover({ position: { x: rowBox.width - 16, y: rowBox.height / 2 } })
-    await expect.poll(() => actionButton.isVisible(), { timeout: 2_000 }).toBe(true)
-    const buttonBox = await actionButton.boundingBox()
-    if (buttonBox === null) throw new Error('fork source row action has no layout box')
-    await page.mouse.click(buttonBox.x + buttonBox.width / 2, buttonBox.y + buttonBox.height / 2)
+    await expect.poll(() => sourceRow.getByRole('button', { name: 'Archive session' }).isVisible(),
+      { timeout: 2_000 }).toBe(true)
+    await sourceRow.click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Fork session' }).click()
     await expect.poll(
       () => scaffold.ctx.agents.list().filter(agent => agent.session.header.parentSession !== undefined).length,
