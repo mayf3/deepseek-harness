@@ -141,12 +141,12 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, onDeleteGro
         : row.label
   const active = group.expanded && group.containsCurrent
   const [menuOpen, setMenuOpen] = useState(false)
-  const workspaceMenuItems = [
-    { id: 'rename', label: t('rename'), icon: <IconEditOutline16 /> },
-    { id: 'delete', label: t('delete.workspace'), icon: <IconTrashOutline16 />, danger: true },
+  const workspaceMenuItems = actions === undefined ? [] : [
+    { id: 'rename', run: actions.rename, label: t('rename'), icon: <IconEditOutline16 /> },
+    { id: 'delete', run: actions.delete, label: t('delete.workspace'), icon: <IconTrashOutline16 />, danger: true },
   ]
   const groupMenuItems = onDeleteGroup === undefined ? [] : [
-    { id: 'deleteGroup', label: t('menu.deleteGroup'), icon: <IconTrashOutline16 />, danger: true },
+    { id: 'deleteGroup', run: onDeleteGroup, label: t('menu.deleteGroup'), icon: <IconTrashOutline16 />, danger: true },
   ]
   const menuItems = actions !== undefined ? workspaceMenuItems : groupMenuItems
   const ownRow = (
@@ -198,9 +198,9 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, onDeleteGro
             items={menuItems}
             onSelect={(id) => {
               setMenuOpen(false)
-              if (actions !== undefined && id === 'rename') actions.rename()
-              else if (actions !== undefined && id === 'delete') actions.delete()
-              else if (onDeleteGroup !== undefined && id === 'deleteGroup') onDeleteGroup()
+              for (const item of menuItems) {
+                if (item.id === id) item.run()
+              }
             }}
             portal
             closeOnPointerLeave
@@ -573,10 +573,7 @@ export function SessionNodeItem({
             }}
             portal
             anchor={<span aria-hidden="true" />}
-            getAnchorRect={() => {
-              if (menuAt === null) return null
-              return new DOMRect(menuAt.x, menuAt.y, 0, 0)
-            }}
+            {...menuAt === null ? {} : { getAnchorRect: () => new DOMRect(menuAt.x, menuAt.y, 0, 0) }}
           />
         </span>
       )}

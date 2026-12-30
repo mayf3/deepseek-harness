@@ -55,4 +55,47 @@ describe('workspace view v6→v7 migration', () => {
     expect(state.sessionMeta).toEqual({})
     expect(state.knownGroups).toEqual([])
   })
+
+  it('migrates a flat partial state and ignores invalid order and metadata entries', () => {
+    localStorage.setItem(V6, JSON.stringify({
+      groupBy: 'flat', groupExpansion: { 'tag: ': true, bad: 1, keep: false },
+      sessionOrderByAccount: { broken: 8, keep: ['a', null] },
+      sessionUpdatedAtByAccount: { broken: [], keep: { a: 12, b: false } },
+      sessionMeta: { missing: null, a: { parent: 'root' }, b: { tags: [0] } },
+    }))
+    const state = createWorkspaceViewStore().create().getSnapshot()
+    expect(state).toMatchObject({ groupBy: 'flat', orderBy: 'updated', knownGroups: [] })
+    expect(state.sessionMeta).toEqual({ a: { parent: 'root' }, b: {} })
+    expect(state.groupExpansion).toEqual({ keep: false })
+    expect(state.sessionOrderByAccount).toEqual({ keep: ['a'] })
+    expect(state.sessionUpdatedAtByAccount).toEqual({ keep: { a: 12 } })
+  })
+
+  it.each([null, {}, { groupBy: 'other', knownTags: 0 }])('does not invent data from %j', (value) => {
+    localStorage.setItem(V6, JSON.stringify(value))
+    const state = createWorkspaceViewStore().create().getSnapshot()
+    expect(state).toMatchObject({
+      groupBy: 'workspace', groupExpansion: {}, sessionMeta: {},
+      sessionUpdatedAtByAccount: {}, sessionOrderByAccount: {}, knownGroups: [],
+    })
+  })
+
+  it('clears absent fields and deletes just the selected group while keeping other metadata', () => {
+    const store = createWorkspaceViewStore().create()
+    const a = store.actions
+    a.setSessionParent('p', undefined)
+    a.setSessionGroup('q', undefined)
+    a.addKnownGroup(' ')
+    a.addKnownGroup('one')
+    a.addKnownGroup(' one ')
+    a.addKnownGroup('two')
+    a.setSessionUnread('x', true)
+    a.setSessionGroup('x', 'one')
+    a.setSessionGroup('y', 'two')
+    a.removeGroup(' ')
+    expect(store.getSnapshot().knownGroups).toEqual(['one', 'two'])
+    a.removeGroup('one')
+    expect(store.getSnapshot().knownGroups).toEqual(['two'])
+    expect(store.getSnapshot().sessionMeta).toEqual({ p: {}, q: {}, x: { unread: true }, y: { group: 'two' } })
+  })
 })

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
 import type { SessionId, SessionListState, SessionSummary, WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-client-runtime/client'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
@@ -94,5 +94,73 @@ describe('GroupBoard', () => {
     expect(setSessionGroup).toHaveBeenCalledWith(sid('a'), '后端')
     expect(setSessionOrder).toHaveBeenCalledWith('group:前端', ['b'])
     expect(setSessionOrder).toHaveBeenCalledWith('group:后端', ['c', 'a'])
+  })
+
+  it('keeps one card per id and reports the highest priority status even outside a workspace', () => {
+    const entries: SessionSummary[] = [
+      { ...summary('review', 7), pendingInteraction: 'plan-review', running: true },
+      { ...summary('approval', 6), pendingInteraction: 'approval' },
+      { ...summary('question', 5), pendingInteraction: 'question' },
+      { ...summary('active', 4), running: true },
+      { ...summary('complete', 3), completed: true },
+      { ...summary('unread', 2), completed: true },
+      summary('idle', 1),
+      { ...summary('new', 0), blank: true },
+    ]
+    const p = props({
+      useSessions: hook(state(entries)),
+      knownGroups: [], workspaces: [],
+      sessionMeta: { unread: { unread: true, group: 'work' } },
+      sessionOrderByAccount: { 'group:work': ['gone', 'unread', 'unread'] },
+    })
+    render(<GroupBoard {...p} />)
+    expect(screen.getAllByRole('article')).toHaveLength(7)
+    expect(screen.queryByText('新会话')).toBeNull()
+    for (const label of ['计划待审', '等待审批', '等待回答', '进行中', '已完成', '未读', '空闲']) {
+      expect(screen.getByText(label)).toBeTruthy()
+    }
+    expect(screen.getAllByText('未归属工作区')).toHaveLength(7)
+  })
+
+  it('supports top-half and section drops, and ignores external and abandoned drags', () => {
+    const p = props()
+    const { rerender } = render(<GroupBoard {...p} />)
+    const a = screen.getByText('a').closest('article')!
+    const b = screen.getByText('b').closest('article')!
+    const front = screen.getByText('前端').closest('section')!
+    const back = screen.getByText('后端').closest('section')!
+    const dataTransfer = { effectAllowed: '', setData: vi.fn() }
+    fireEvent.dragOver(a)
+    fireEvent.dragOver(front)
+    fireEvent.drop(front)
+    expect(p.setSessionOrder).not.toHaveBeenCalled()
+
+    fireEvent.dragStart(a, { dataTransfer })
+    const event = createEvent.dragOver(b)
+    Object.defineProperty(event, 'clientY', { value: -1 })
+    fireEvent(b, event)
+    expect(b.dataset.marker).toBe('true')
+    fireEvent.drop(b)
+    expect(p.setSessionOrder).toHaveBeenCalledWith('group:前端', ['a', 'b'])
+
+    for (const zone of [back, b]) {
+      fireEvent.dragStart(a, { dataTransfer })
+      act(() => {
+        fireEvent.dragEnd(a)
+        fireEvent.dragOver(zone)
+      })
+      fireEvent.drop(zone)
+      expect(p.setSessionOrder).toHaveBeenCalledTimes(1)
+    }
+    fireEvent.dragStart(a, { dataTransfer })
+    fireEvent.dragOver(back)
+    fireEvent.drop(back)
+    expect(p.setSessionGroup).toHaveBeenCalledWith(sid('a'), '后端')
+    expect(p.setSessionOrder).toHaveBeenCalledWith('group:后端', ['c', 'a'])
+
+    fireEvent.dragStart(a, { dataTransfer })
+    rerender(<GroupBoard {...p} knownGroups={['后端']} archivedSessionIds={[sid('a'), sid('b')]} />)
+    fireEvent.drop(back)
+    expect(p.setSessionGroup).toHaveBeenCalledTimes(1)
   })
 })
