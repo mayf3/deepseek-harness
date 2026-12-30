@@ -380,6 +380,12 @@ export class LocalPtySession implements TerminalBackendSession {
   private onData(data: string): void {
     const sanitized = this.sanitizer.push(data)
     this.appendOutput(sanitized.text)
+    // A headless PTY has no terminal emulator. On Unix, .NET waits for a
+    // cursor report before accepting input. Use the origin of our plain-text
+    // surface and never echo bytes supplied by the foreground process.
+    if (sanitized.cursorQuery && this.config.shellDialect === 'pwsh' && !this.closing) {
+      void this.terminal.write('\x1b[1;1R').catch((error: unknown) => { this.onTransportFailure(error) })
+    }
     if (sanitized.prompt) {
       // TODO(pty-delayed-signal-prompt): With a reproducer, define a marker-generation boundary
       // before attributing a signal-delayed prompt to a later send.

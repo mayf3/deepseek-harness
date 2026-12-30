@@ -521,12 +521,21 @@ describe('web e2e: workspace management (create / rename / flat view / hover aff
 
   it('keeps an open row menu up while the pointer moves between trigger and list', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-ws-row-menu'))
+    // The session menu now opens from the row's context action.
     const sessionRow = await seededSessionRow()
-    // The trigger is display:none until its row hovers.
-    const trigger = sessionRow.locator('button[aria-label^="Session actions for "]')
+    await sessionRow.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Rename' }).waitFor({ timeout: 5_000 })
+    await page.keyboard.press('Escape')
+    await expect.poll(() => page.getByRole('menuitem', { name: 'Rename' }).count()).toBe(0)
+
+    // Workspace rows still use the hover trigger with gap-crossing grace.
+    const row = page.locator('[role="treeitem"]').filter({
+      has: page.locator('button[aria-label^="Workspace actions for "]'),
+    }).first()
+    const trigger = row.locator('button[aria-label^="Workspace actions for "]')
     const triggerName = await trigger.getAttribute('aria-label')
-    if (triggerName === null) throw new Error('seeded Session row has no actions label')
-    await clickHoverAction(sessionRow, triggerName)
+    if (triggerName === null) throw new Error('Workspace row has no actions label')
+    await clickHoverAction(row, triggerName)
     const item = page.getByRole('menuitem', { name: 'Rename' })
     await item.waitFor({ timeout: 5_000 })
     // Into the list, then back up to the trigger across the 4px gap below it:
@@ -549,7 +558,7 @@ describe('web e2e: workspace management (create / rename / flat view / hover aff
     expect(tripwire.pageErrors).toEqual([])
   }, 60_000)
 
-  it('archives the seeded session from its row menu, hiding it durably across reload', async () => {
+  it('archives the selected seeded session, hiding it durably across reload', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-ws-archive'))
     // The seeded session lives under Ungrouped (expanded by the hover-card
     // test's gesture; converge again for order independence).
@@ -562,13 +571,9 @@ describe('web e2e: workspace management (create / rename / flat view / hover aff
       }
       return await ungroupedRow.getAttribute('aria-expanded')
     }, { timeout: 5_000 }).toBe('true')
-    // Anchor on session rows (the rows carrying a session actions button),
-    // not a positional index, and assert the single-stray assumption loudly
-    // so a fixture gaining a second stray fails here instead of archiving
-    // the wrong row. CSS attribute match, not getByRole: the button is
-    // display:none until its row hovers, and role queries skip hidden nodes.
-    const sessionRows = ungroupedSection.locator('[role="treeitem"]')
-      .filter({ has: page.locator('button[aria-label^="Session actions for "]') })
+    // Only session rows carry aria-selected, even while bulk selection
+    // replaces the hover actions. Keep the unique-seeded-row assertion.
+    const sessionRows = ungroupedSection.locator('[role="treeitem"][aria-selected]')
     await expect.poll(() => sessionRows.count(), { timeout: 10_000 }).toBe(1)
     const sessionRow = sessionRows.first()
     const rowTitle = await sessionRow.locator('[class*="title"]').innerText()

@@ -401,7 +401,7 @@ function useRevealSession(id: SessionNode['id'] | undefined) {
     const timer = window.setInterval(() => {
       const row = document.querySelector(`[data-session-id="${id}"]`)
       if (row !== null) {
-        row.scrollIntoView({ block: 'nearest' })
+        row.scrollIntoView?.({ block: 'nearest' })
         window.clearInterval(timer)
         return
       }
