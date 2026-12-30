@@ -931,7 +931,11 @@ export class ToolRuntime extends Service {
     return this.defaultMode
   }
 
-  /** Validate and bind the process policy once before any SDK session is created. */
+  /**
+   * Validate and bind the process policy once before any SDK session is created.
+   * @param input - The initializer's native tool restrictions for the authenticated agent.
+   * @returns The accepted policy identity and digest. Conflicting bindings throw.
+   */
   configureTrustedNativeToolPolicy(input: unknown): NativeToolPolicyAcknowledgement {
     const knownNames = new Set(this.layers.global.tools.keys())
     // The transport may be introduced by a scope-specific Code Mode preset,

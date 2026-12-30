@@ -446,6 +446,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   CodeDispatchLog: 'tools.md',
   PostToolDecision: 'tools.md',
   PreToolDecision: 'tools.md',
+  NativeToolPolicyAcknowledgement: 'tools.md',
   ToolDefinition: 'tools.md',
   ToolExecution: 'tools.md',
   ToolDispatchExecution: 'tools.md',
