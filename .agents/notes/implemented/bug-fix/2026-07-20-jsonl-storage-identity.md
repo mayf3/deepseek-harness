@@ -14,7 +14,9 @@ JSONL lookup selects a physical log from the requested session id across project
 
 The coordinator independently asserts the returned id and compares the stored cwd with a live session's cwd before repair, state publication, or suffix persistence. It keeps a detached copy of validated metadata; JSONL append and repair derive their path from that copy. The `PersistenceBackend<TornMarker>` interface therefore needs neither a scope-specific live lookup nor a storage-locator type.
 
-An existing configured JSONL root must be a readable directory when the plugin loads. An absent root remains valid and is created on first materialization. The backend supports one live writer per session; another backend instance or process must not mutate that session until the owner finishes disposal and all writes stop.
+The write cursor retains the device, inode, and physical byte length from the descriptor used for publication or a stable read. Inspecting the same path cannot rebind that cursor. Append and repair open without creation, compare the descriptor to the cursor before mutation, and check the published path after sync. Rollback truncates the original descriptor so a concurrent replacement keeps its own bytes.
+
+An existing configured JSONL root must be a readable directory when the plugin loads. An absent root remains valid and is created on first materialization. The backend supports one live writer per session. Another backend instance or process must wait for disposal and quiescence. The file checks cannot detect same-length overwrites of the same inode or serialize concurrent writers.
 
 ## Alternatives considered
 

@@ -1314,7 +1314,8 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     // Truncate-only repair (no closers): the open turn is NOT closed here.
     if (tornMarker !== undefined) await this.backend.commitRepair(meta, tornMarker, [])
     this.states.set(session.header.id, {
-      meta: { ...meta },
+      // Retain the detached backend header and its write fence through the final drain.
+      meta,
       cursor: storedEvents.length,
       materialized: true,
       owner: session,
