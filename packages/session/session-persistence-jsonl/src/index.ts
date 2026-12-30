@@ -703,9 +703,15 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     meta: SessionHeader,
     update: (handle: FileHandle, before: bigint) => Promise<bigint>,
   ): Promise<void> {
+    const path = logPath(this.root, meta.cwd, meta.id, this.compression)
+    // Opening a directory for write can look like a missing log on Windows.
+    // Preserve the error domain. Only fstat on each descriptor authorizes I/O.
+    const target = await stat(path).catch(logAccessError(path))
+    if (target.isDirectory()) {
+      throw Object.assign(new Error(`EISDIR: expected a session log at "${path}"`), { code: 'EISDIR' })
+    }
     await this.withLogHandle(meta, constants.O_WRONLY, async (handle, fence) => {
       const committedBytes = await update(handle, fence.committedBytes)
-      const path = logPath(this.root, meta.cwd, meta.id, this.compression)
       const published = await stat(path, { bigint: true }).catch(logAccessError(path))
       if (published.dev !== fence.dev || published.ino !== fence.ino || published.size !== committedBytes) throw fenceMismatch(path)
       fence.committedBytes = committedBytes
