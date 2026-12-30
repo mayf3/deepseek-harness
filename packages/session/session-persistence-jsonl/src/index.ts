@@ -111,6 +111,13 @@ function fenceMismatch(path: string): Error {
   return Object.assign(new Error(`${code}: session log identity or size changed at "${path}"`), { code })
 }
 
+function logAccessError(path: string): (error: unknown) => never {
+  return (error) => {
+    if (isENOENT(error)) throw fenceMismatch(path)
+    throw error
+  }
+}
+
 /** Build the source-qualified revision shared by full and lightweight reads. */
 function fileRevision(identity: FileRevisionIdentity): PersistenceRevision {
   return SessionPersistenceRevision([
@@ -672,51 +679,58 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
   }
   /* v8 ignore stop */
 
-  /** Never create a missing log or use a replacement as the baseline for an existing cursor. */
-  private async updateLog(
+  /** Bind each descriptor to the cursor before it can modify any bytes. */
+  private async withLogHandle<T>(
     meta: SessionHeader,
-    update: (handle: FileHandle, before: bigint) => Promise<bigint>,
-  ): Promise<void> {
+    flags: number,
+    run: (handle: FileHandle, fence: LogFence) => Promise<T>,
+  ): Promise<T> {
     const path = logPath(this.root, meta.cwd, meta.id, this.compression)
     const fence = this.fences.get(meta)
     if (!fence) throw fenceMismatch(path)
-    const missing = (error: unknown): never => {
-      if (isENOENT(error)) throw fenceMismatch(path)
-      throw error
-    }
-    const handle = await open(path, constants.O_WRONLY | constants.O_APPEND).catch(missing)
+    const handle = await open(path, flags).catch(logAccessError(path))
     try {
       const { dev, ino, size } = await handle.stat({ bigint: true })
       if (dev !== fence.dev || ino !== fence.ino || size !== fence.committedBytes) throw fenceMismatch(path)
-      const committedBytes = await update(handle, size)
-      // Rotation during I/O cannot redirect the descriptor. Do not report the
-      // write as committed if the published path no longer names those bytes.
-      const published = await stat(path, { bigint: true }).catch(missing)
-      if (published.dev !== dev || published.ino !== ino || published.size !== committedBytes) throw fenceMismatch(path)
-      fence.committedBytes = committedBytes
+      return await run(handle, fence)
     } finally {
       await handle.close()
     }
   }
 
-  /** Restore a failed batch on the same descriptor so a concurrent replacement cannot be truncated. */
+  /** Hold a truncate-capable descriptor through repair or rollback, even on Windows. */
+  private async updateLog(
+    meta: SessionHeader,
+    update: (handle: FileHandle, before: bigint) => Promise<bigint>,
+  ): Promise<void> {
+    await this.withLogHandle(meta, constants.O_WRONLY, async (handle, fence) => {
+      const committedBytes = await update(handle, fence.committedBytes)
+      const path = logPath(this.root, meta.cwd, meta.id, this.compression)
+      const published = await stat(path, { bigint: true }).catch(logAccessError(path))
+      if (published.dev !== fence.dev || published.ino !== fence.ino || published.size !== committedBytes) throw fenceMismatch(path)
+      fence.committedBytes = committedBytes
+    })
+  }
+
+  /** Windows append-only handles cannot truncate. Retain O_APPEND and never reopen a path for rollback. */
   private async appendLines(meta: SessionHeader, events: readonly SessionEvent[]): Promise<void> {
     const content = await this.encodeEventBatch(events)
-    await this.updateLog(meta, async (handle, before) => {
-      try {
-        await handle.writeFile(content)
-        await handle.sync()
-      } catch (error) {
+    await this.updateLog(meta, (rollback, before) =>
+      this.withLogHandle(meta, constants.O_WRONLY | constants.O_APPEND, async (handle) => {
         try {
-          await this.rollbackAppend(handle, Number(before))
-        } catch (rollbackError) {
-          const path = logPath(this.root, meta.cwd, meta.id, this.compression)
-          throw new AggregateError([error, rollbackError], `failed to roll back append to "${path}"`)
+          await handle.writeFile(content)
+          await handle.sync()
+        } catch (error) {
+          try {
+            await this.rollbackAppend(rollback, Number(before))
+          } catch (rollbackError) {
+            const path = logPath(this.root, meta.cwd, meta.id, this.compression)
+            throw new AggregateError([error, rollbackError], `failed to roll back append to "${path}"`)
+          }
+          throw error
         }
-        throw error
-      }
-      return before + BigInt(Buffer.byteLength(content))
-    })
+        return before + BigInt(Buffer.byteLength(content))
+      }))
   }
 
   private async rollbackAppend(handle: FileHandle, size: number): Promise<void> {
