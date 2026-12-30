@@ -1,3 +1,4 @@
+import { nativeToolPolicyAllows, validateNativeToolPolicy } from '../src/trusted-native-policy.ts'
 import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -97,6 +98,11 @@ class NestedRuntime extends CodeRuntime {
     await tools.workflow!({ operation: 'write', value: 'nested' }).catch(() => undefined)
     return { logs: [], value: 'done' }
   }
+}
+
+function processPolicy(allowedCalls: readonly unknown[]) {
+  const source = { version: 1, agentId: 'agt_example', mode: 'native-allowlist', allowedCalls }
+  return { ...source, policyDigest: digest(source) }
 }
 
 describe('trusted native tool policy', () => {
@@ -295,5 +301,82 @@ describe('trusted native tool policy', () => {
       policyDigest: digest(mismatchUnsigned),
     })).toThrow(/does not match authenticated DSH_AGENT_ID/)
     await mismatch.ctx.fiber.dispose()
+  })
+
+  it('rejects malformed messages, unknown names and ambiguous choices', () => {
+    const names = new Set(['read'])
+    const read = { toolName: 'read' }
+    const byKind = { ...read, argumentEquals: { kind: 'a' } }
+    for (const bad of [null, {}, { ...processPolicy([]), agentId: '' }]) {
+      expect(() => validateNativeToolPolicy(bad, names)).toThrow(/malformed/)
+    }
+    for (const bad of [null, { toolName: '*' }, { ...read, argumentEquals: {} },
+      { ...read, argumentEquals: { limit: Number.NaN } }]) {
+      expect(() => validateNativeToolPolicy(processPolicy([bad]), names)).toThrow(/malformed/)
+    }
+    expect(() => validateNativeToolPolicy(processPolicy([{ toolName: 'unlisted' }]), names)).toThrow(/unknown tool/)
+    for (const pair of [[read, byKind], [byKind, read], [byKind, byKind],
+      [byKind, { ...read, argumentEquals: { page: 1 } }]]) {
+      expect(() => validateNativeToolPolicy(processPolicy(pair), names)).toThrow(/overlapping/)
+    }
+    // A partially assembled JS list is not the submitted contiguous list.
+    const missing = [read, read]
+    Reflect.deleteProperty(missing, '0')
+    expect(() => validateNativeToolPolicy({ ...processPolicy([read]), allowedCalls: missing }, names)).toThrow(/digest/)
+  })
+
+  it('detaches nested choices and requires declared discriminators for extra fields', () => {
+    const items = [true, null, 1, { kind: 'a' }]
+    const expected = { items }
+    const choices = [expected, { items: [false] }].map(argumentEquals => ({ toolName: 'read', argumentEquals }))
+    const policy = validateNativeToolPolicy(processPolicy(choices), new Set(['read']))
+    const match = (value: unknown, keys?: string[]) => nativeToolPolicyAllows(policy, 'read', value, keys)
+    const args = structuredClone(expected)
+    items.pop()
+    expect(match(args)).toBe(true)
+    expect(match(expected)).toBe(false)
+    expect(match(null)).toBe(false)
+    expect(match({ ...args, limit: 2 })).toBe(false)
+    expect(match({ ...args, limit: 2 }, ['items'])).toBe(true)
+    expect(() => match({ items: [{ item: undefined }] })).toThrow(/undefined value/)
+    expect(Object.isFrozen(policy.allowedCalls[0]?.argumentEquals?.items)).toBe(true)
+  })
+
+  it('binds existing agents exactly once and rejects a changed process policy', async () => {
+    vi.stubEnv('DSH_AGENT_ID', 'agt_example')
+    const ctx = new Context()
+    await ctx.plugin(TypertRegistry)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(SystemPrompt)
+    const agent = makeAgent('before-tools')
+    ctx.agents.register(agent)
+    await ctx.plugin(ToolRuntime, { mode: 'native' })
+    const calls: string[] = []
+    ctx.tools.register(tool('read', calls))
+    const policy = processPolicy([{ toolName: 'read' }])
+    try {
+      const ack = ctx.tools.configureTrustedNativeToolPolicy(policy)
+      expect(ctx.tools.configureTrustedNativeToolPolicy(policy)).toEqual(ack)
+      expect(() => ctx.tools.configureTrustedNativeToolPolicy(processPolicy([]))).toThrow(/cannot change/)
+      await ctx.tools.execute({ signal, callId: CallId('accepted'), name: 'read', arguments: { value: 'x' }, agent })
+      expect(calls).toEqual(['read'])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('refuses an acknowledgement when a definition disappears during binding', async () => {
+    const { ctx } = await setup()
+    const dispose = ctx.tools.register(tool('read', []))
+    const policy = processPolicy([{ toolName: 'read' }])
+    const registry = ctx.tools['layers'].global.tools
+    const lookup = vi.spyOn(registry, 'get').mockReturnValueOnce(undefined)
+    try {
+      expect(() => ctx.tools.configureTrustedNativeToolPolicy(policy)).toThrow(/no longer registered/)
+    } finally {
+      lookup.mockRestore()
+      dispose()
+      await ctx.fiber.dispose()
+    }
   })
 })
