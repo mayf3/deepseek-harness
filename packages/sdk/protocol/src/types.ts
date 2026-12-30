@@ -27,7 +27,7 @@ export interface InitializeParams {
 }
 
 /** Versioned trusted native-call allowlist from the process-composition resolver. */
-export interface NativeToolPolicy {
+interface NativeToolPolicy {
   readonly version: 1
   readonly agentId: string
   readonly mode: 'native-allowlist'
@@ -39,7 +39,7 @@ export interface NativeToolPolicy {
 }
 
 /** Exact identity and policy digest DSH accepted before model work. */
-export interface NativeToolPolicyAcknowledgement {
+interface NativeToolPolicyAcknowledgement {
   readonly version: 1
   readonly agentId: string
   readonly policyDigest: string

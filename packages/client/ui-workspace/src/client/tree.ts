@@ -414,11 +414,7 @@ export function deriveUserGroups(
     }
   }
   const groups: GroupNode[] = []
-  const names = new Set([...byGroup.keys(), ...(view.knownGroups ?? [])])
-  for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
-    const key = GROUP_SECTION_PREFIX + name
-    const members = orderedUngrouped(byGroup.get(name) ?? [], view.sessionOrderByAccount?.[key] ?? [])
-    if (filterActive && members.length === 0) continue
+  function appendGroup(key: string, label: string, members: SessionSummary[], kind: 'group' | 'unassigned') {
     const expanded = expandedGroups.has(key)
     const displayed = waitingOrder(members, meta)
     const firstSessionWorkspaceId = displayed[0] === undefined
@@ -429,7 +425,7 @@ export function deriveUserGroups(
       workspaceId: undefined,
       cwd: undefined,
       createdAt: undefined,
-      label: name,
+      label,
       sessionCount: members.length,
       expanded,
       containsCurrent: members.some(session => session.id === list.current),
@@ -438,32 +434,19 @@ export function deriveUserGroups(
           sessionNode(row.session, descendants, row.depth, meta, workspaceBySession.get(row.session.id)))
         : [],
       ...(firstSessionWorkspaceId === undefined ? {} : { firstSessionWorkspaceId }),
-      kind: 'group',
+      kind,
     })
+  }
+  const names = new Set([...byGroup.keys(), ...(view.knownGroups ?? [])])
+  for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
+    const key = GROUP_SECTION_PREFIX + name
+    const members = orderedUngrouped(byGroup.get(name) ?? [], view.sessionOrderByAccount?.[key] ?? [])
+    if (filterActive && members.length === 0) continue
+    appendGroup(key, name, members, 'group')
   }
   if (unassigned.length > 0) {
     const members = orderedUngrouped(unassigned, view.sessionOrderByAccount?.[UNASSIGNED_GROUP_KEY] ?? [])
-    const expanded = expandedGroups.has(UNASSIGNED_GROUP_KEY)
-    const displayed = waitingOrder(members, meta)
-    const firstSessionWorkspaceId = displayed[0] === undefined
-      ? undefined
-      : workspaceBySession.get(displayed[0].session.id)
-    groups.push({
-      key: UNASSIGNED_GROUP_KEY,
-      workspaceId: undefined,
-      cwd: undefined,
-      createdAt: undefined,
-      label: '',
-      sessionCount: members.length,
-      expanded,
-      containsCurrent: members.some(session => session.id === list.current),
-      sessions: expanded
-        ? displayed.map(row =>
-          sessionNode(row.session, descendants, row.depth, meta, workspaceBySession.get(row.session.id)))
-        : [],
-      ...(firstSessionWorkspaceId === undefined ? {} : { firstSessionWorkspaceId }),
-      kind: 'unassigned',
-    })
+    appendGroup(UNASSIGNED_GROUP_KEY, '', members, 'unassigned')
   }
   return groups
 }

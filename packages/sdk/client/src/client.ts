@@ -283,8 +283,8 @@ export class HarnessClient {
         serverInfo: { name: result.serverInfo.name, version: result.serverInfo.version },
         nativeToolPolicy: {
           version: 1,
-          agentId: acknowledgement.agentId as string,
-          policyDigest: acknowledgement.policyDigest as string,
+          agentId: acknowledgement.agentId,
+          policyDigest: acknowledgement.policyDigest,
         },
       }
     }

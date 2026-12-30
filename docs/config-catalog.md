@@ -478,8 +478,8 @@ Requires: `llm` · `tokenMeter` · `sessions`
 export interface BasicCompactionConfig extends CompactionPolicyConfig {
   /** Exact provider/model overrides; duplicate targets fail plugin load. */
   modelPolicies?: ModelCompactPolicyConfig[]
-  /** Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to `true`. */
-  auto?: boolean
+  /** Enable step-boundary pressure and overflow recovery; `pre-request` selects routed-request pressure. Defaults to `true`. */
+  auto?: boolean | 'pre-request'
 }
 
 /** Policy fields shared by the default policy and exact model overrides. */
@@ -2973,7 +2973,7 @@ export interface Config {
 export type ToolPresentationMode = 'native' | 'code' | 'both'
 ```
 
-Source: [`packages/core/tools/src/index.ts:654`](../packages/core/tools/src/index.ts)
+Source: [`packages/core/tools/src/index.ts:659`](../packages/core/tools/src/index.ts)
 
 <a id="deepseek-aidsh-typert-loader"></a>
 

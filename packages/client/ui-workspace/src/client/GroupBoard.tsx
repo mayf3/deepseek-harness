@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useMemo, useState } from 'react'
 import type { SessionId, WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-client-runtime/client'
 import {
@@ -87,7 +88,7 @@ export function GroupBoard({
     [list, workspaces, archivedSessionIds, sessionMeta],
   )
   const workspaceNames = useMemo(() => {
-    const names = new Map<WorkspaceId, string>()
+    const names = new Map<WorkspaceId | undefined, string>()
     for (const workspace of workspaces) names.set(workspace.workspaceId, workspace.title)
     return names
   }, [workspaces])
@@ -133,7 +134,7 @@ export function GroupBoard({
   }
 
   return (
-    <Modal open={open} onClose={onClose} title={t('board.title')} closeLabel={t('board.close')} headless className={css.dialog ?? ''}>
+    <Modal open={open} onClose={onClose} title={t('board.title')} closeLabel={t('board.close')} headless className={clsx(css.dialog)}>
       <div className={css.root}>
         <header className={css.header}>
           <div>
@@ -220,9 +221,7 @@ export function GroupBoard({
                         <span className={css.status} data-state={status.state}>
                           <i />{status.label}
                         </span>
-                        <span>{row.workspaceId === undefined
-                          ? t('group.ungrouped')
-                          : workspaceNames.get(row.workspaceId) ?? t('group.ungrouped')}</span>
+                        <span>{workspaceNames.get(row.workspaceId) ?? t('group.ungrouped')}</span>
                       </div>
                     </article>
                   )

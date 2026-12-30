@@ -118,7 +118,7 @@ export type WorkspaceKey = keyof typeof zh
 
 /** English dictionary, checked complete against the zh key set. */
 export const en = {
-  'group.ungrouped': 'No workspace',
+  'group.ungrouped': 'Ungrouped',
   'group.unassigned': 'Unassigned',
   'session.new': 'New Session',
   'section.workspaces': 'Workspaces',

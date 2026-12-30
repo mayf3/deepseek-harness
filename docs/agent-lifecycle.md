@@ -33,16 +33,22 @@ sequenceDiagram
   Driver->>Session: <code>step/start</code>
   Driver->>Session: <code>user/message</code> per entered message
   Driver->>Prompt: <code>system-prompt/assemble</code> waterfall
-  Driver->>LLM: <code>agent/request</code> waterfall, then <code>llm/stream</code> waterfall
+  loop request attempts until success or terminal failure
+  Driver->>Hooks: <code>agent/request</code> waterfall
+  Driver->>Session: effective <code>request/header</code> and <code>request/context</code>
+  Driver->>Hooks: <code>agent/pre-request</code> serial checkpoint
+  Driver-->>Driver: recheck cancellation and derive current history
+  Driver->>LLM: <code>llm/stream</code> waterfall
   LLM-->>Driver: StreamChunk*
   Driver->>Session: <code>assistant/chunk</code>*
   Session-->>SDK: <code>session/event</code> <code>assistant/chunk</code>*
   alt final adapter or terminal in-band request failure
-    Driver->>Session: <code>step/end</code>
     Driver->>Hooks: <code>agent/request-error</code> waterfall
-    Hooks-->>Driver: return retry action or preserve the original error
+    Hooks-->>Driver: retry within this step or terminate with the original error
   else model request succeeded
   Driver->>Session: <code>assistant/message</code>
+  end
+  end
   Driver->>Tools: classify pending call by executionMode
   loop barriers and bounded rolling pool, reclassify before start
     opt call starts
@@ -66,14 +72,13 @@ sequenceDiagram
     Hooks-->>Driver: authoritative reject or enter(messages)
   end
   end
-  end
   Driver->>Session: <code>turn/end</code>
   Driver-->>SDK: <code>agent/status</code> idle
 ```
 
 The `assistant/message` event records every successful provider call, including content-less and `max-tokens` finishes. Empty content stays out of derived history, while the durable event keeps usage and `sourceEventSeqs` listing the exact `assistant/chunk` events, including an explicit empty list.
 
-`dsh-compaction-basic` uses `agent/pre-step` for pressure before request derivation and `agent/request-error` only for canonical context overflow. Once either trigger qualifies, optional tool-result pruning runs before summary selection. Recovery works between the closed failed step and failed turn close, and opens a fresh retry turn only when pruning or summarization advances the surface replacement generation; otherwise the original request error remains authoritative.
+`dsh-compaction-basic` uses `agent/pre-request` for pressure after the current route, header, and context are logged and before history derivation. The serial checkpoint runs for every attempt, including retries; listeners may replace durable history, cancellation is rechecked, and listener failures terminate the turn without provider-error recovery. Canonical context overflow enters `agent/request-error` while the step and turn remain open. Optional pruning runs before summary selection, and recovery retries within the same step only when pruning or summarization advances the surface replacement generation; otherwise the original request error remains authoritative.
 
 The returned `agent/pre-step` decision is authoritative; listeners wrapping `next()` preserve downstream messages unless replacement is intentional. Steering and injected context pass through the same waterfall after a later claim operation takes their next-step batch.
 

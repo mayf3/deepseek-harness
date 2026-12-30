@@ -6,7 +6,7 @@
  * @module @deepseek-ai/dsh-session-persistence-jsonl/tests/codex-websearch-resume
  */
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -99,6 +99,32 @@ describe('codex web-search event registration', () => {
         'turn/end',
       ])
     } finally {
+      await reader.fiber.dispose()
+    }
+  })
+
+  it('retains the named diagnostic when a reader has the earlier event catalog', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-jsonl-catalog-'))
+    dirs.push(root)
+    const writer = await mountWorker(root)
+    const id = SessionId('catalog-compat')
+    const events = poisonedTurnLog()
+    try {
+      await writer.ctx.sessionPersistence.create(meta(id, '/w'))
+      await writer.ctx.sessionPersistence.append(id, events)
+    } finally {
+      await writer.fiber.dispose()
+    }
+    const reader = await mountWorker(root)
+    const has = KNOWN_SESSION_EVENT_TYPES.has.bind(KNOWN_SESSION_EVENT_TYPES)
+    const catalog = vi.spyOn(KNOWN_SESSION_EVENT_TYPES, 'has').mockImplementation(type =>
+      type !== CODEX_SEARCH_EVENT_TYPE && has(type))
+    try {
+      const loaded = await reader.ctx.sessionPersistence.load(id)
+      expect(catalog).toHaveBeenCalledWith(CODEX_SEARCH_EVENT_TYPE)
+      expect(loaded.events).toEqual(events)
+    } finally {
+      catalog.mockRestore()
       await reader.fiber.dispose()
     }
   })

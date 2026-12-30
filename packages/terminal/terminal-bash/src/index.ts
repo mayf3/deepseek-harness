@@ -84,10 +84,14 @@ function childEnvironment(spec: TerminalBackendSpawnSpec, dialect: ShellDialect)
  * The pwsh prompt function that emits the shared OSC `133;D;` + BEL marker
  * before every prompt, mirroring bash's PROMPT_COMMAND. `[char]27`/`[char]7`
  * build the control bytes at runtime because raw ESC characters in submitted
- * input are unreliable under PSReadLine.
+ * input are unreliable under PSReadLine. Split the prompt literal so an echoed
+ * bootstrap command cannot be mistaken for a ready shell. Load both standard
+ * location and output cmdlets during initialization. Cold module discovery
+ * can outlast the command idle bound and leave only a PTY echo in the reply.
  */
 export const PWSH_PROMPT_SETUP =
-  "function prompt { [Console]::Write([char]27 + ']133;D;' + [int]$LASTEXITCODE + [char]7); '" + CONTROLLED_PROMPT + "' }"
+  'Import-Module -Name Microsoft.PowerShell.Management,Microsoft.PowerShell.Utility -ErrorAction Stop; ' +
+  "function prompt { [Console]::Write([char]27 + ']133;D;' + [int]$LASTEXITCODE + [char]7); '" + CONTROLLED_PROMPT.slice(0, 1) + "' + '" + CONTROLLED_PROMPT.slice(1) + "' }"
 
 function spawnArgv(ctx: Context, config: ResolvedConfig, policy: SandboxExecutionPolicy): string[] {
   const argv = [config.shellPath, ...config.shellArgs]
@@ -106,13 +110,14 @@ function spawnArgv(ctx: Context, config: ResolvedConfig, policy: SandboxExecutio
 async function startupSession(
   session: LocalPtySession,
   dialect: ShellDialect,
+  timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<void> {
   const start = async (): Promise<void> => {
-    if (dialect === 'bash') {
-      await session.initialize(signal)
-      return
-    }
+    // PowerShell can discard queued input while taking over the PTY. Wait
+    // for the initial output before writing any setup, just as bash does.
+    await session.initialize(signal)
+    if (dialect === 'bash') return
     // pwsh cannot install its prompt from the environment: write the prompt
     // function through the session and wait for the first marker prompt,
     // which is also the readiness contract of the bash initialize path. The
@@ -123,9 +128,10 @@ async function startupSession(
     // bound, so the wait loops over follow-up sends until the controlled
     // prompt is actually visible (in the viewport or the retained scrollback
     // when it landed between sends), bounded by the send deadline.
-    let viewport = ''
+    // An empty first read is not proof that the PTY failed to accept the setup.
+    const deadline = performance.now() + timeoutMs
+    let first = true
     for (;;) {
-      const first = viewport.length === 0
       const operation = session.startSend({
         text: first ? ENCODING_PREAMBLE + PWSH_PROMPT_SETUP : '',
         submit: first,
@@ -133,12 +139,17 @@ async function startupSession(
       })
       const result = await operation.done
       if (result.waitReason === 'session_exit') throw new Error('PTY shell exited during startup')
-      if (result.waitReason === 'timeout') throw new Error('PTY shell did not reach readiness before startup timeout')
-      viewport = result.viewport
+      if (result.waitReason === 'timeout' || performance.now() >= deadline) {
+        throw new Error('PTY shell did not reach readiness before startup timeout')
+      }
+      first = false
+      const viewport = result.viewport
       const scrollback = session.read({ offset: 0, count: 20 }).text
-      if (viewport.includes(CONTROLLED_PROMPT) || scrollback.includes(CONTROLLED_PROMPT)) break
+      if (viewport.includes(CONTROLLED_PROMPT) || scrollback.includes(CONTROLLED_PROMPT)) {
+        session.motd = viewport
+        return
+      }
     }
-    session.motd = viewport
   }
   if (signal === undefined) {
     await start()
@@ -190,7 +201,7 @@ export class BashTerminalBackend implements TerminalBackend {
     })
     const session = this.createSession(terminal, this.config)
     try {
-      await startupSession(session, this.config.shellDialect, spec.signal)
+      await startupSession(session, this.config.shellDialect, this.config.timeoutMs, spec.signal)
       return session
     } catch (error) {
       try {

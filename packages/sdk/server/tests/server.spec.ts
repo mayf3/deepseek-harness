@@ -152,6 +152,14 @@ describe('HarnessSdkJsonRpcServer', () => {
       })).resolves.toMatchObject({
         nativeToolPolicy: { version: 1, agentId: 'agt_example', policyDigest: policy.policyDigest },
       })
+      const base = { cwd: storageDir, provider: 'deepseek-official', model: 'policy-test' } as const
+      await expect(server.initialize({ ...base, nativeToolPolicy: { ...policy } })).resolves.toMatchObject({
+        nativeToolPolicy: { version: 1, agentId: policy.agentId, policyDigest: policy.policyDigest },
+      })
+      for (const changed of [{ agentId: 'other' }, { policyDigest: '0'.repeat(64) }, { version: 2 }]) {
+        const nativeToolPolicy = { ...policy, ...changed } as typeof policy
+        await expect(server.initialize({ ...base, nativeToolPolicy })).rejects.toThrow(/nativeToolPolicy cannot change/)
+      }
       await expect(server.initialize({
         cwd: storageDir,
         provider: 'deepseek-official',
@@ -190,6 +198,20 @@ describe('HarnessSdkJsonRpcServer', () => {
     } finally {
       await ctx.fiber.dispose()
       await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not acknowledge a policy without the tool runtime installed', async () => {
+    const ctx = new Context()
+    const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
+    const unsigned = { version: 1 as const, agentId: 'agt_example', mode: 'native-allowlist' as const, allowedCalls: [] }
+    try {
+      await expect(server.initialize({
+        cwd: tmpdir(), provider: 'deepseek-official', model: 'policy-test',
+        nativeToolPolicy: { ...unsigned, policyDigest: policyDigest(unsigned) },
+      })).rejects.toThrow(/requires the DSH ToolRuntime/)
+    } finally {
+      await ctx.fiber.dispose()
     }
   })
 

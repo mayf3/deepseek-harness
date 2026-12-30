@@ -90,6 +90,19 @@ describe('dsh-tool-todo', () => {
     ])
   })
 
+  it('keeps the first eight distinct nonblank tags in order in both projections', async () => {
+    const ctx = await setup(true)
+    const agent = agentWithSession('tag-bound')
+    const tags = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+    const item = { content: 'plan', status: 'pending' }
+    const result = await callTodo(ctx, {
+      todos: [{ ...item, tags: [' a ', '', ...tags, 'i'] }],
+    }, { agent })
+    if (result.isError) throw new Error('expected todo_write success')
+    expect(result.value).toMatchObject({ todos: [{ ...item, tags }] })
+    expect(agent.session.events.findLast(e => e.type === 'todo/write')!.data.todos).toEqual([{ ...item, tags }])
+  })
+
   it('rejects tags longer than 32 characters', async () => {
     const ctx = await setup(true)
     const result = await callTodo(ctx, {

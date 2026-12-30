@@ -894,6 +894,19 @@ describe('LocalPtySession readiness and output', () => {
     expect((await operation.done).waitReason).toBe('inferred_idle')
   })
 
+  it('fails the active operation if the headless PowerShell cursor response cannot be delivered', async () => {
+    const terminal = new FakeTerminal()
+    const session = new LocalPtySession(terminal, config({ shellDialect: 'pwsh' }))
+    terminal.emitData('\x1b[6n')
+    expect(terminal.writes).toEqual(['\x1b[1;1R'])
+    const operation = session.startSend({ text: '', submit: false })
+    terminal.throwWrite = true
+    terminal.emitData('\x1b[6')
+    terminal.emitData('n')
+    await expect(operation.done).rejects.toThrow('write failed')
+    expect(session.status().kind).toBe('exited')
+  })
+
   it('contains terminal transport failures and preserves the first failure', async () => {
     const terminal = new FakeTerminal()
     terminal.terminateError = new Error('cleanup after transport failure')

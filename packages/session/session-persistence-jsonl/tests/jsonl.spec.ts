@@ -1,7 +1,7 @@
 import { MessageId, createUserMessage, createMessage } from '@deepseek-ai/dsh-llm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { appendFile, mkdtemp, mkdir, rm, readFile, writeFile, readdir, stat, symlink } from 'node:fs/promises'
+import { appendFile, mkdtemp, mkdir, open, rename, rm, readFile, writeFile, readdir, stat, symlink, type FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
@@ -14,6 +14,7 @@ import { runPersistenceContract, meta, oneTurnLog, appendLog } from '../../sessi
 import { runCoordinatorContract, type CoordinatorFixture } from '../../session-persistence/tests/coordinator-contract.ts'
 
 const statRace = vi.hoisted(() => ({
+  denied: undefined as string | undefined,
   path: undefined as string | undefined,
   reads: 0,
 }))
@@ -23,6 +24,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return {
     ...actual,
     stat: (async (...args: Parameters<typeof actual.stat>) => {
+      if (String(args[0]) === statRace.denied) {
+        throw Object.assign(new Error('access refused'), { code: 'EACCES' })
+      }
       const identity = await actual.stat(...args)
       if (String(args[0]) !== statRace.path || !('mtimeNs' in identity)) return identity
       statRace.reads += 1
@@ -84,6 +88,7 @@ function rawLogPath(root: string, cwd: string | undefined, id: SessionId): strin
 }
 
 afterEach(async () => {
+  statRace.denied = undefined
   statRace.path = undefined
   statRace.reads = 0
   vi.restoreAllMocks()
@@ -130,6 +135,34 @@ runCoordinatorContract('jsonl-none', async (): Promise<CoordinatorFixture> => {
       await appendFile(rawLogPath(dir, cwd, id), '{"type":"assistant/chunk","seq":8,"ti')
     },
     cleanup: async () => { await rm(dir, { recursive: true, force: true }) },
+  }
+})
+
+it('keeps the adopted JSONL fence for the last batch after live detach', async () => {
+  const dir = await freshRoot()
+  const ctx = new Context()
+  try {
+    await ctx.plugin(SessionStore)
+    const first = await ctx.plugin(JsonlSessionPersistence, { root: dir, compression: 'none' })
+    const id = SessionId('hmr-drain')
+    const session = ctx.sessions.prepare(id)
+    const detach = ctx.sessions.enter(session)
+    ctx.sessions.announce(session)
+    session.append('turn/start', { turn: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await ctx.sessions.flush(session)
+    await first.dispose()
+
+    const second = await ctx.plugin(JsonlSessionPersistence, { root: dir, compression: 'none' })
+    await ctx.sessions.flush(session)
+    session.append('turn/start', { turn: 2 })
+    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    detach()
+    await second.dispose()
+    const raw = await readFile(rawLogPath(dir, session.header.cwd, id))
+    expect(scanLog(raw).events.map(e => e.seq)).toEqual([0, 1, 2, 3])
+  } finally {
+    await ctx.fiber.dispose()
   }
 })
 
@@ -638,6 +671,122 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     expect(after.startsWith(committedPrefix)).toBe(true)
   })
 
+  it.each(['materialized', 'loaded'])('fences a %s cursor after same-size replacement, even after inspection', async (phase) => {
+    const m = meta('rotated')
+    const store = ctx.sessionPersistence
+    await store.create(m)
+    await store.append(m.id, oneTurnLog())
+    if (phase === 'loaded') await store.load(m.id)
+    const path = rawLogPath(root, m.cwd, m.id)
+    const original = await stat(path, { bigint: true })
+    const replacement = (await readFile(path, 'utf8')).replace('"hello"', '"other"')
+    await writeFile(`${path}.next`, replacement)
+    await rename(`${path}.next`, path)
+    const current = await stat(path, { bigint: true })
+    expect(current.ino).not.toBe(original.ino)
+    expect(current.size).toBe(original.size)
+    await store.inspect(m.id)
+    await expect(store.append(m.id, [{ type: 'turn/start', seq: 6, time: 7, data: { turn: 2 } }]))
+      .rejects.toMatchObject({ code: 'SESSION_LOG_FENCED_MISMATCH' })
+    expect(await readFile(path, 'utf8')).toBe(replacement)
+  })
+
+  it.each(['grow', 'shrink'])('rejects same-inode size drift (%s) without writing or rolling back', async (change) => {
+    const m = meta('size-drift')
+    await ctx.sessionPersistence.create(m)
+    await ctx.sessionPersistence.append(m.id, oneTurnLog())
+    const path = rawLogPath(root, m.cwd, m.id)
+    const original = await stat(path, { bigint: true })
+    if (change === 'grow') await appendFile(path, 'partial')
+    else await writeFile(path, 'short')
+    const changed = await readFile(path)
+    expect((await stat(path, { bigint: true })).ino).toBe(original.ino)
+    await expect(ctx.sessionPersistence.append(m.id, [{ type: 'turn/start', seq: 6, time: 7, data: { turn: 2 } }]))
+      .rejects.toThrow(/SESSION_LOG_FENCED_MISMATCH/)
+    expect(await readFile(path)).toEqual(changed)
+  })
+
+  it('never recreates a missing log and keeps the cursor usable after the original is restored', async () => {
+    const m = meta('archived')
+    const store = ctx.sessionPersistence
+    await store.create(m)
+    const events = oneTurnLog()
+    await store.append(m.id, events.slice(0, 1))
+    const path = rawLogPath(root, m.cwd, m.id)
+    await rename(path, `${path}.archive`)
+    await expect(store.append(m.id, events.slice(1))).rejects.toThrow(/SESSION_LOG_FENCED_MISMATCH/)
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    await rename(`${path}.archive`, path)
+    for (const event of events.slice(1)) await store.append(m.id, [event])
+    expect(scanLog(await readFile(path)).events).toEqual(events)
+  })
+
+  it('does not apply a torn-tail repair to a replacement', async () => {
+    const m = meta('rotated-repair')
+    const store = ctx.sessionPersistence as JsonlSessionPersistence
+    await store.create(m)
+    await store.append(m.id, oneTurnLog())
+    const path = rawLogPath(root, m.cwd, m.id)
+    await appendFile(path, 'partial')
+    const stored = (await store.loadStored(m.id))!
+    expect(stored.tornMarker).toBeDefined()
+    const replacement = await readFile(path)
+    await writeFile(`${path}.next`, replacement)
+    await rename(`${path}.next`, path)
+    await expect(store.commitRepair(stored.meta, stored.tornMarker, [])).rejects.toThrow(/SESSION_LOG_FENCED_MISMATCH/)
+    expect(await readFile(path)).toEqual(replacement)
+  })
+
+  it('keeps access errors distinct from a missing session and leaves the cursor bytes intact', async () => {
+    const m = meta('stat-denied')
+    const store = ctx.sessionPersistence
+    await store.create(m)
+    await store.append(m.id, oneTurnLog())
+    const path = rawLogPath(root, m.cwd, m.id)
+    const before = await readFile(path)
+    statRace.denied = path
+    await expectFlushCode(store.append(m.id, [{ type: 'turn/start', seq: 6, time: 7, data: { turn: 2 } }]), ['EACCES'])
+    expect(await readFile(path)).toEqual(before)
+  })
+
+  it('requires a stored or published baseline and preserves unrelated open errors', async () => {
+    const m = meta('baseline')
+    const store = ctx.sessionPersistence as JsonlSessionPersistence
+    await store.create(m)
+    await store.append(m.id, oneTurnLog())
+    const next: SessionEvent[] = [{ type: 'turn/start', seq: 6, time: 7, data: { turn: 2 } }]
+    await expect(store.appendBatch(m, next, true)).rejects.toThrow(/SESSION_LOG_FENCED_MISMATCH/)
+    const path = rawLogPath(root, m.cwd, m.id)
+    await rename(path, `${path}.archive`)
+    await mkdir(path)
+    await expectFlushCode(store.append(m.id, next), ['EISDIR', 'EACCES', 'EPERM'])
+  })
+
+  it.each([false, true])('protects a replacement during append fsync (sync failure: %s)', async (fail) => {
+    const m = meta('rotate-in-sync')
+    const store = ctx.sessionPersistence
+    await store.create(m)
+    await store.append(m.id, oneTurnLog())
+    const path = rawLogPath(root, m.cwd, m.id)
+    const original = await readFile(path)
+    const replacement = 'new log'
+    await writeFile(`${path}.next`, replacement)
+    const handle = await open(path, 'r')
+    const proto = Object.getPrototypeOf(handle) as { sync: () => Promise<void> }
+    await handle.close()
+    const sync = proto.sync
+    vi.spyOn(proto, 'sync').mockImplementationOnce(async function (this: FileHandle) {
+      await rename(path, `${path}.archive`)
+      await rename(`${path}.next`, path)
+      if (fail) throw new Error('simulated fsync failure')
+      await sync.call(this)
+    })
+    await expect(store.append(m.id, [{ type: 'turn/start', seq: 6, time: 7, data: { turn: 2 } }]))
+      .rejects.toThrow(fail ? /simulated fsync failure/ : /SESSION_LOG_FENCED_MISMATCH/)
+    expect(await readFile(path, 'utf8')).toBe(replacement)
+    if (fail) expect(await readFile(`${path}.archive`)).toEqual(original)
+  })
+
   it('a failed appendLines truncates partial bytes so a retry has no seq gap', async () => {
     const m = meta('truncate-retry')
     await ctx.sessionPersistence.create(m)
@@ -689,7 +838,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
       return realSync.call(this)
     })
     const backend = ctx.sessionPersistence as unknown as {
-      rollbackAppend: (path: string, size: number) => Promise<void>
+      rollbackAppend: (handle: FileHandle, size: number) => Promise<void>
     }
     const realRollback = backend.rollbackAppend.bind(backend)
     backend.rollbackAppend = () => Promise.reject(new Error('simulated rollback failure'))

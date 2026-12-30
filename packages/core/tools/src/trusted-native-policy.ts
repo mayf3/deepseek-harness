@@ -75,7 +75,12 @@ function selectorsOverlap(left: NativeToolAllowedCall, right: NativeToolAllowedC
   return true
 }
 
-/** Validate, verify and detach a policy received across the process boundary. */
+/**
+ * Validate, verify and detach a policy received across the process boundary.
+ * @param input - The untrusted value from initialization.
+ * @param knownToolNames - Names registered by the runtime, including reserved transports.
+ * @returns A frozen policy after validation of its selectors and digest.
+ */
 export function validateNativeToolPolicy(input: unknown, knownToolNames: ReadonlySet<string>): NativeToolPolicy {
   if (!isRecord(input)
     || !hasOnlyKeys(input, ['version', 'agentId', 'mode', 'allowedCalls', 'policyDigest'])
@@ -128,7 +133,14 @@ export function validateNativeToolPolicy(input: unknown, knownToolNames: Readonl
   return Object.freeze({ ...unsigned, policyDigest: expected })
 }
 
-/** Decide whether one effective tool call matches exactly one signed selector. */
+/**
+ * Check an effective tool call against the bound policy.
+ * @param policy - Validated process policy.
+ * @param toolName - Effective name after dispatch resolution.
+ * @param args - The input for this call.
+ * @param declaredDiscriminators - Keys the tool declares as determining its operation.
+ * @returns Whether an allowed selector matches the call.
+ */
 export function nativeToolPolicyAllows(
   policy: NativeToolPolicy,
   toolName: string,

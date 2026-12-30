@@ -296,7 +296,9 @@ describe.skipIf(!hasPwsh)('terminal-bash pwsh real shell', () => {
         text: '$env:KEEP = "ok"; Set-Location /',
         submit: true,
       })
-      expect((await first.done).waitReason).toBe('stdin_read')
+      const receipt = await first.done
+      const probe = { sawPrompt: receipt.viewport.includes('dsh> '), length: receipt.viewport.length }
+      expect(receipt.waitReason, JSON.stringify(probe)).toBe('stdin_read')
       const second = ctx.terminals.startSend(agent, created.sessionId, {
         text: 'Write-Output "keep=$env:KEEP secret=$env:DSH_TEST_SECRET"',
         submit: true,

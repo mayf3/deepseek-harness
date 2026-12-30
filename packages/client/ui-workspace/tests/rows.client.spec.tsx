@@ -273,8 +273,12 @@ describe('workspace browser rows', () => {
     expect(screen.queryByRole('menu')).toBeNull()
     expect(onRename).toHaveBeenCalledOnce()
     expect(onDelete).toHaveBeenCalledOnce()
-    // Escape closes without selecting (Menu onClose path).
     fireEvent.click(screen.getByRole('button', { name: '工作区“Project”的操作' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    // A secondary click opens the same menu and Escape leaves the row intact.
+    fireEvent.contextMenu(screen.getByRole('treeitem'))
+    expect(screen.getByRole('menuitem', { name: '重命名' })).toBeTruthy()
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('menu')).toBeNull()
   })
@@ -293,6 +297,10 @@ describe('workspace browser rows', () => {
     expect(onCreate).toHaveBeenCalledOnce()
     const row = screen.getByRole('treeitem')
     fireEvent.contextMenu(row, { clientX: 41, clientY: 73 })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onArchiveGroup).not.toHaveBeenCalled()
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.contextMenu(row, { clientX: 43, clientY: 81 })
     const item = screen.getByRole('menuitem', { name: '归档分组“前端”' })
     fireEvent.click(item)
     expect(onArchiveGroup).toHaveBeenCalledOnce()
@@ -306,7 +314,11 @@ describe('workspace browser rows', () => {
       key: 'group:空', workspaceId: undefined, cwd: undefined, createdAt: undefined, label: '空',
       sessionCount: 0, expanded: false, containsCurrent: false, sessions: [], kind: 'group',
     }
-    render(<ProjectRowItem group={group} onToggle={vi.fn()} onArchiveGroup={vi.fn()} t={t} />)
+    const { rerender } = render(<ProjectRowItem group={group} onToggle={vi.fn()} onArchiveGroup={vi.fn()} t={t} />)
+    expect(screen.queryByRole('button', { name: '在“空”中新建会话' })).toBeNull()
+    rerender(<ProjectRowItem group={group} onToggle={vi.fn()} t={t} />)
+    expect(fireEvent.contextMenu(screen.getByRole('treeitem'))).toBe(true)
+    expect(screen.queryByRole('menu')).toBeNull()
     expect(screen.queryByRole('button', { name: '在“空”中新建会话' })).toBeNull()
   })
 
@@ -475,6 +487,8 @@ describe('workspace browser rows', () => {
     fireEvent.click(screen.getByRole('button', { name: '归档会话' }))
     expect(onArchive).not.toHaveBeenCalled()
     const armed = screen.getByRole('button', { name: '确认归档' })
+    fireEvent.keyDown(armed, { key: 'Tab' })
+    expect(screen.getByRole('button', { name: '确认归档' })).toBe(armed)
     fireEvent.blur(armed)
     expect(screen.getByRole('button', { name: '归档会话' })).toBeTruthy()
 
@@ -697,6 +711,18 @@ describe('workspace browser rows', () => {
     expect(active.hover).toHaveBeenCalledWith('after')
     fireDrag(screen.getByRole('treeitem'), 'drop', 130)
     expect(active.drop).toHaveBeenCalledWith('after')
+
+    const on = dragProps({ active: true, marker: 'on' })
+    rerender(
+      <SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()}
+        onRename={vi.fn()} onFork={vi.fn()} onArchive={vi.fn()}
+        onEditGroup={vi.fn()} drag={on} t={t} />,
+    )
+    const target = screen.getByRole('treeitem')
+    expect(target.className).toMatch(/dropOn/)
+    target.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0)
+    fireDrag(target, 'dragOver', 0)
+    expect(on.hover).toHaveBeenCalledWith('on')
 
     const after = dragProps({ active: true, marker: 'after' })
     rerender(

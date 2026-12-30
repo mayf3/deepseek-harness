@@ -2,5 +2,5 @@
   - treeitem "workspace" [expanded]:
     - img
     - text: workspace
-  - treeitem "Explain event sourcing in one (1) now" [selected]
-  - treeitem "Ask a research subagent to now"
+  - treeitem "Explain event sourcing in one (1) now" [level=1] [selected]
+  - treeitem "Ask a research subagent to now" [level=1]

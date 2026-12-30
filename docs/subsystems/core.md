@@ -821,7 +821,7 @@ A step or turn errored. The machine reports a failure here even when the error h
 
 Types: [Scoped](scope.md)
 
-Source: [`packages/core/agent/src/runtime-types.ts:302`](../../packages/core/agent/src/runtime-types.ts)
+Source: [`packages/core/agent/src/runtime-types.ts:316`](../../packages/core/agent/src/runtime-types.ts)
 
 <a id="agentinboxclaimed--emit"></a>
 
@@ -888,6 +888,33 @@ One message entered the live inbox.
 Types: [Scoped](scope.md) · [UserMessage](session.md)
 
 Source: [`packages/core/agent/src/runtime-types.ts:198`](../../packages/core/agent/src/runtime-types.ts)
+
+<a id="agentpre-request--serial"></a>
+
+#### `agent/pre-request` — serial
+
+Prepare durable context after the resolved request header and capacity are logged, before messages are derived for each attempt, including retries. Listeners may replace the logged surface; failures end the turn without entering model-request recovery. Cancellation is rechecked after the serial chain settles.
+
+```ts cordis-catalog
+/**
+ * Prepare durable context after the resolved request header and capacity
+ * are logged, before messages are derived for each attempt, including
+ * retries. Listeners may replace the logged surface; failures end the turn
+ * without entering model-request recovery. Cancellation is rechecked after
+ * the serial chain settles.
+ * @param payload.agent - the agent about to dispatch the request.
+ * @param payload.turn - the open turn number.
+ * @param payload.step - the step containing this request attempt.
+ * @param payload.signal - the current turn's cancellation signal.
+ * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
+ * @mode serial
+ */
+'agent/pre-request'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; step: number; signal: AbortSignal }): Promise<void> | void
+```
+
+Types: [Scoped](scope.md)
+
+Source: [`packages/core/agent/src/runtime-types.ts:270`](../../packages/core/agent/src/runtime-types.ts)
 
 <a id="agentpre-step--waterfall"></a>
 
@@ -967,7 +994,7 @@ Handle one failed model-request attempt before the loop retries or closes its st
 
 Types: [LlmFailure](llm-streaming.md) · [ResolvedRetryPolicy](llm-streaming.md) · [Scoped](scope.md)
 
-Source: [`packages/core/agent/src/runtime-types.ts:272`](../../packages/core/agent/src/runtime-types.ts)
+Source: [`packages/core/agent/src/runtime-types.ts:286`](../../packages/core/agent/src/runtime-types.ts)
 
 <a id="agentsession-start--emit"></a>
 
@@ -1045,7 +1072,7 @@ The turn is about to close: the model owes no response (no live tool calls, no f
 
 Types: [Scoped](scope.md)
 
-Source: [`packages/core/agent/src/runtime-types.ts:290`](../../packages/core/agent/src/runtime-types.ts)
+Source: [`packages/core/agent/src/runtime-types.ts:304`](../../packages/core/agent/src/runtime-types.ts)
 
 <a id="agent-loop-events"></a>
 
