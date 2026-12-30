@@ -143,13 +143,19 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, onArchiveGr
   const active = group.expanded && group.containsCurrent
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
-  const workspaceMenuItems = [
-    { id: 'rename', label: t('rename'), icon: <IconEditOutline16 /> },
-    { id: 'delete', label: t('delete.workspace'), icon: <IconTrashOutline16 />, danger: true },
+  const workspaceMenuItems = actions === undefined ? [] : [
+    { id: 'rename', run: actions.rename, label: t('rename'), icon: <IconEditOutline16 /> },
+    { id: 'delete', run: actions.delete, label: t('delete.workspace'), icon: <IconTrashOutline16 />, danger: true },
   ]
   const groupMenuItems = onArchiveGroup === undefined ? [] : [
-    { id: 'archiveGroup', label: t('menu.archiveGroup', { name: label }), icon: <IconArchiveOutline20 size={16} /> },
+    { id: 'archiveGroup', run: onArchiveGroup, label: t('menu.archiveGroup', { name: label }), icon: <IconArchiveOutline20 size={16} /> },
   ]
+  const selectAction = (items: { id: string; run: () => void }[], id: string) => {
+    setMenuOpen(false)
+    for (const item of items) {
+      if (item.id === id) item.run()
+    }
+  }
   const ownRow = (
     <div
       className={clsx(css.projectRow, menuOpen && css.menuOpen, dropTarget?.active && css.dropTarget)}
@@ -199,11 +205,7 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, onArchiveGr
             open={menuOpen}
             onClose={() => { setMenuOpen(false) }}
             items={workspaceMenuItems}
-            onSelect={(id) => {
-              setMenuOpen(false)
-              if (id === 'rename') actions.rename()
-              else if (id === 'delete') actions.delete()
-            }}
+            onSelect={(id) => { selectAction(workspaceMenuItems, id) }}
             portal
             closeOnPointerLeave
             anchor={(
@@ -223,13 +225,10 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, onArchiveGr
             open={menuOpen}
             onClose={() => { setMenuOpen(false) }}
             items={groupMenuItems}
-            onSelect={(id) => {
-              setMenuOpen(false)
-              if (id === 'archiveGroup') onArchiveGroup()
-            }}
+            onSelect={(id) => { selectAction(groupMenuItems, id) }}
             portal
             anchor={<span aria-hidden="true" />}
-            getAnchorRect={() => menuAt === null ? null : new DOMRect(menuAt.x, menuAt.y, 0, 0)}
+            {...menuAt === null ? {} : { getAnchorRect: () => new DOMRect(menuAt.x, menuAt.y, 0, 0) }}
           />
         )}
         {onCreate !== undefined && (
@@ -591,10 +590,7 @@ export function SessionNodeItem({
             }}
             portal
             anchor={<span aria-hidden="true" />}
-            getAnchorRect={() => {
-              if (menuAt === null) return null
-              return new DOMRect(menuAt.x, menuAt.y, 0, 0)
-            }}
+            {...menuAt === null ? {} : { getAnchorRect: () => new DOMRect(menuAt.x, menuAt.y, 0, 0) }}
           />
         </span>
       )}

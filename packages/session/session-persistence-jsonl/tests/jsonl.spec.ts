@@ -14,6 +14,7 @@ import { runPersistenceContract, meta, oneTurnLog, appendLog } from '../../sessi
 import { runCoordinatorContract, type CoordinatorFixture } from '../../session-persistence/tests/coordinator-contract.ts'
 
 const statRace = vi.hoisted(() => ({
+  denied: undefined as string | undefined,
   path: undefined as string | undefined,
   reads: 0,
 }))
@@ -23,6 +24,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return {
     ...actual,
     stat: (async (...args: Parameters<typeof actual.stat>) => {
+      if (String(args[0]) === statRace.denied) {
+        throw Object.assign(new Error('access refused'), { code: 'EACCES' })
+      }
       const identity = await actual.stat(...args)
       if (String(args[0]) !== statRace.path || !('mtimeNs' in identity)) return identity
       statRace.reads += 1
@@ -84,6 +88,7 @@ function rawLogPath(root: string, cwd: string | undefined, id: SessionId): strin
 }
 
 afterEach(async () => {
+  statRace.denied = undefined
   statRace.path = undefined
   statRace.reads = 0
   vi.restoreAllMocks()
@@ -730,6 +735,18 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     await rename(`${path}.next`, path)
     await expect(store.commitRepair(stored.meta, stored.tornMarker, [])).rejects.toThrow(/SESSION_LOG_FENCED_MISMATCH/)
     expect(await readFile(path)).toEqual(replacement)
+  })
+
+  it('keeps access errors distinct from a missing session and leaves the cursor bytes intact', async () => {
+    const m = meta('stat-denied')
+    const store = ctx.sessionPersistence
+    await store.create(m)
+    await store.append(m.id, oneTurnLog())
+    const path = rawLogPath(root, m.cwd, m.id)
+    const before = await readFile(path)
+    statRace.denied = path
+    await expectFlushCode(store.append(m.id, [{ type: 'turn/start', seq: 6, time: 7, data: { turn: 2 } }]), ['EACCES'])
+    expect(await readFile(path)).toEqual(before)
   })
 
   it('requires a stored or published baseline and preserves unrelated open errors', async () => {

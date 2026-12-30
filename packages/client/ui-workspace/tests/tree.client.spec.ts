@@ -532,6 +532,14 @@ describe('deriveUserGroups', () => {
     },
   })
 
+  it('retains the first workspace when a session is listed twice during a move', () => {
+    const sessions = list(summary('moving', 1))
+    const workspaces = [workspace('original', ['moving']), workspace('new', ['moving'])]
+    const groups = deriveUserGroups(sessions, workspaces, noArchive, view([UNASSIGNED_GROUP_KEY]))
+    expect(groups[0]!.sessions.map(row => row.workspaceId)).toEqual([wid('original')])
+    expect(deriveFlat(sessions, workspaces, noArchive).map(row => row.workspaceId)).toEqual([wid('original')])
+  })
+
   it('places every session in exactly one user group or Unassigned', () => {
     const sessions = list(summary('a', 3), summary('b', 2), summary('c', 1))
     const groups = deriveUserGroups(sessions, [], noArchive, view([

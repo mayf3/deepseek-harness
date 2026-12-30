@@ -357,7 +357,7 @@ function useRevealSession(id: SessionNode['id'] | undefined) {
     if (id === undefined) return
     let tries = 0
     const timer = window.setInterval(() => {
-      const row = document.querySelector(`[data-session-id="${id}"]`)
+      const row: Partial<Element> | null = document.querySelector(`[data-session-id="${id}"]`)
       if (row !== null) {
         row.scrollIntoView?.({ block: 'nearest' })
         window.clearInterval(timer)
