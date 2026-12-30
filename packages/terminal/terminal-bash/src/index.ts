@@ -85,13 +85,12 @@ function childEnvironment(spec: TerminalBackendSpawnSpec, dialect: ShellDialect)
  * before every prompt, mirroring bash's PROMPT_COMMAND. `[char]27`/`[char]7`
  * build the control bytes at runtime because raw ESC characters in submitted
  * input are unreliable under PSReadLine. Split the prompt literal so an echoed
- * bootstrap command cannot be mistaken for a ready shell. Resolve the
- * initial provider location before showing that prompt. A cold pwsh can
- * otherwise spend the first command's entire idle interval loading its
- * built-in path cmdlets, before any prompt or result has been emitted.
+ * bootstrap command cannot be mistaken for a ready shell. Load both standard
+ * location and output cmdlets during initialization. Cold module discovery
+ * can outlast the command idle bound and leave only a PTY echo in the reply.
  */
 export const PWSH_PROMPT_SETUP =
-  '$null = Microsoft.PowerShell.Management\\Get-Location -ErrorAction Stop; ' +
+  'Import-Module -Name Microsoft.PowerShell.Management,Microsoft.PowerShell.Utility -ErrorAction Stop; ' +
   "function prompt { [Console]::Write([char]27 + ']133;D;' + [int]$LASTEXITCODE + [char]7); '" + CONTROLLED_PROMPT.slice(0, 1) + "' + '" + CONTROLLED_PROMPT.slice(1) + "' }"
 
 function spawnArgv(ctx: Context, config: ResolvedConfig, policy: SandboxExecutionPolicy): string[] {
