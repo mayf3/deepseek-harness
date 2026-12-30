@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { normalizeTerminalText, TerminalSanitizer } from '@deepseek-ai/dsh-terminal-bash/src/sanitize.ts'
 
 describe('TerminalSanitizer', () => {
+  it('recognizes a split cursor request without treating OSC content or private CSI as requests', () => {
+    const sanitizer = new TerminalSanitizer(64)
+    expect(sanitizer.push('\x1b]0;\x1b[6n\x07\x1b[?6n\x1b[6')).toEqual({ text: '', prompt: false })
+    expect(sanitizer.push('nOK')).toEqual({ text: 'OK', prompt: false, cursorQuery: true })
+    expect(sanitizer.push('\x1b[5n')).toEqual({ text: '', prompt: false })
+  })
+
   it('removes split CSI and owned OSC prompt markers', () => {
     const sanitizer = new TerminalSanitizer(64)
     expect(sanitizer.push('red\x1b[3')).toEqual({ text: 'red', prompt: false })

@@ -273,6 +273,14 @@ type BatchSelection = {
   onVisibleIdsChange: (visibleIds: readonly SessionNode['id'][]) => void
 }
 
+function rowSelection(batch: BatchSelection | undefined, node: SessionNode, visibleIds: readonly SessionNode['id'][]) {
+  if (batch === undefined || node.blank) return undefined
+  return {
+    checked: batch.selectedIds.includes(node.id),
+    onToggle: (checked: boolean, shiftKey: boolean) => { batch.onToggle(node.id, checked, shiftKey, visibleIds) },
+  }
+}
+
 type SessionTreeProps = Pick<
   WorkspaceBrowserProps,
   'useSessions' | 'startSession' | 'open' | 'forkSession'
@@ -329,17 +337,13 @@ type SessionTreeProps = Pick<
   batchSelection?: BatchSelection | undefined
 }
 
-/** The scrolling session tree; unmounting drops the sessions subscription and expand-all state. */
-function SessionTree({
-  useSessions, startSession, open, forkSession, workspaces, archivedSessionIds,
-  onRenameRequest, onDeleteRequest, onSessionRename, onSessionArchive, onEditGroup,
-  sessionMeta, knownGroups, setSessionParent, setSessionGroup, setSessionUnread, removeGroup, unreadOnly,
-  insertWorkspaceBefore, insertSessionBefore, orderBy, groupBy,
-  groupExpansion, setGroupExpanded,
-  sessionOrderByAccount, sessionUpdatedAtByAccount, syncSessionOrderAccount, setSessionOrder, home, batchSelection, t,
-}: SessionTreeProps) {
+/** Both projections share row actions while retaining separate mount lifetimes. */
+function useSessionRowActions({
+  useSessions, startSession, open, workspaces, sessionMeta, setSessionGroup, setSessionUnread,
+}: Pick<SessionTreeProps,
+  'useSessions' | 'startSession' | 'open' | 'workspaces' | 'sessionMeta' | 'setSessionGroup' | 'setSessionUnread'
+>) {
   const list = useSessions(s => s)
-  const current = list.current
   // Opening a session clears its manual unread flag; the toggle flips it.
   const openSession = (id: SessionNode['id']) => {
     if (sessionMeta[id]?.unread === true) setSessionUnread(id, false)
@@ -353,9 +357,12 @@ function SessionTree({
   // becomes current (startSession opens without returning the new id).
   const inheritGroupRef = useRef<InheritGroupHolder['current']>(null)
   const inheritGroupTimer = useRef<number | null>(null)
-  const inheritGroup = (workspaceId: WorkspaceId, group: string | undefined) => {
-    scheduleGroupInheritance(inheritGroupRef, inheritGroupTimer, workspaceId, group)
-  }
+  const newSessionFor = ({ workspaceId, group }: SessionNode) => workspaceId === undefined
+    ? undefined
+    : () => {
+      scheduleGroupInheritance(inheritGroupRef, inheritGroupTimer, workspaceId, group)
+      startSession(workspaceId)
+    }
   useEffect(() => {
     const pending = inheritGroupRef.current
     if (pending === null) return
@@ -376,6 +383,48 @@ function SessionTree({
     inheritGroupRef.current = null
     setSessionGroup(current, pending.group)
   }, [list, workspaces, setSessionGroup])
+  const rowActions = (node: SessionNode, batch: BatchSelection | undefined, visibleIds: readonly SessionNode['id'][]) => ({
+    onOpen: openSession,
+    onNewSession: newSessionFor(node),
+    onToggleUnread: () => { toggleUnread(node.id) },
+    selection: rowSelection(batch, node, visibleIds),
+  })
+  return { list, rowActions }
+}
+
+function useRevealSession(id: SessionNode['id'] | undefined) {
+  // Deep-link jumps (notifier clicks) open a session whose row may sit below
+  // the fold; scroll the tree to the row once it renders.
+  useEffect(() => {
+    if (id === undefined) return
+    let tries = 0
+    const timer = window.setInterval(() => {
+      const row: Partial<Element> | null = document.querySelector(`[data-session-id="${id}"]`)
+      if (row !== null) {
+        row.scrollIntoView?.({ block: 'nearest' })
+        window.clearInterval(timer)
+        return
+      }
+      tries += 1
+      if (tries >= 10) window.clearInterval(timer)
+    }, 100)
+    return () => { window.clearInterval(timer) }
+  }, [id])
+}
+
+/** The scrolling session tree; unmounting drops the sessions subscription and expand-all state. */
+function SessionTree({
+  useSessions, startSession, open, forkSession, workspaces, archivedSessionIds,
+  onRenameRequest, onDeleteRequest, onSessionRename, onSessionArchive, onEditGroup,
+  sessionMeta, knownGroups, setSessionParent, setSessionGroup, setSessionUnread, removeGroup, unreadOnly,
+  insertWorkspaceBefore, insertSessionBefore, orderBy, groupBy,
+  groupExpansion, setGroupExpanded,
+  sessionOrderByAccount, sessionUpdatedAtByAccount, syncSessionOrderAccount, setSessionOrder, home, batchSelection, t,
+}: SessionTreeProps) {
+  const { list, rowActions } = useSessionRowActions({
+    useSessions, startSession, open, workspaces, sessionMeta, setSessionGroup, setSessionUnread,
+  })
+  const current = list.current
   const [expandedSessionGroups, setExpandedSessionGroups] = useState<string[]>([])
   // Transient drag marker state; the selected mode owns the resulting order.
   const [drag, setDrag] = useState<DragState | null>(null)
@@ -403,24 +452,7 @@ function SessionTree({
     const key = GROUP_SECTION_PREFIX + group
     if (!Object.hasOwn(groupExpansion, key)) setGroupExpanded(key, true)
   }, [current, groupMode, sessionMeta, setGroupExpanded, groupExpansion])
-  // Deep-link jumps (notifier clicks) open a session whose row may sit below
-  // the fold; scroll the tree to the row once it renders.
-  useEffect(() => {
-    const id = list.current
-    if (id === undefined) return
-    let tries = 0
-    const timer = window.setInterval(() => {
-      const row = document.querySelector(`[data-session-id="${id}"]`)
-      if (row !== null) {
-        row.scrollIntoView({ block: 'nearest' })
-        window.clearInterval(timer)
-        return
-      }
-      tries += 1
-      if (tries >= 10) window.clearInterval(timer)
-    }, 100)
-    return () => { window.clearInterval(timer) }
-  }, [list.current])
+  useRevealSession(list.current)
   const expandedGroups = useMemo(
     () => Object.entries(groupExpansion).filter(([, expanded]) => expanded).map(([key]) => key),
     [groupExpansion],
@@ -711,30 +743,11 @@ function SessionTree({
                     node={node}
                     currentId={current}
                     now={now}
-                    onOpen={openSession}
+                    {...rowActions(node, batchSelection, visibleSessionIds)}
                     onRename={onSessionRename}
                     onFork={forkSession}
                     onArchive={onSessionArchive}
                     onEditGroup={onEditGroup}
-                    onNewSession={node.workspaceId === undefined
-                      ? undefined
-                      : () => {
-                        // Closure narrowing guard: node.workspaceId is a
-                        // property, so tsc drops the ternary narrowing inside
-                        // the arrow; the checked value is captured first.
-                        const workspaceId = node.workspaceId as WorkspaceId
-                        inheritGroup(workspaceId, node.group)
-                        startSession(workspaceId)
-                      }}
-                    onToggleUnread={() => { toggleUnread(node.id) }}
-                    selection={batchSelection === undefined || node.blank
-                      ? undefined
-                      : {
-                        checked: batchSelection.selectedIds.includes(node.id),
-                        onToggle: (checked, shiftKey) => {
-                          batchSelection.onToggle(node.id, checked, shiftKey, visibleSessionIds)
-                        },
-                      }}
                     drag={batchSelection === undefined ? dragProps : undefined}
                     t={t}
                   />
@@ -791,65 +804,14 @@ function FlatList({
   | 'batchSelection'
   | 't'
 >) {
-  const list = useSessions(s => s)
-  // Opening a session clears its manual unread flag; the toggle flips it.
-  const openSession = (id: SessionNode['id']) => {
-    if (sessionMeta[id]?.unread === true) setSessionUnread(id, false)
-    open(id)
-  }
-  const toggleUnread = (id: SessionNode['id']) => {
-    setSessionUnread(id, !(sessionMeta[id]?.unread === true))
-  }
-  // Group inheritance (same contract as SessionTree): the "new session in this
-  // workspace" row action tags the freshly created session with the source
-  // row's tags once it becomes current.
-  const inheritGroupRef = useRef<InheritGroupHolder['current']>(null)
-  const inheritGroupTimer = useRef<number | null>(null)
-  const inheritGroup = (workspaceId: WorkspaceId, group: string | undefined) => {
-    scheduleGroupInheritance(inheritGroupRef, inheritGroupTimer, workspaceId, group)
-  }
-  useEffect(() => {
-    const pending = inheritGroupRef.current
-    if (pending === null) return
-    const current = list.current
-    if (current === undefined) return
-    const inWorkspace = workspaces.some(w => w.workspaceId === pending.workspaceId && w.sessionIds.includes(current))
-    if (!inWorkspace) return
-    const row = list.byId[current]
-    if (row === undefined) return
-    // Only the freshly created blank session inherits. Matching any session
-    // in the workspace would clobber the group of a task the user opens
-    // before the blank lands; a real task becoming current first drops the
-    // pending instead.
-    if (!row.blank) {
-      inheritGroupRef.current = null
-      return
-    }
-    inheritGroupRef.current = null
-    setSessionGroup(current, pending.group)
-  }, [list, workspaces, setSessionGroup])
+  const { list, rowActions } = useSessionRowActions({
+    useSessions, startSession, open, workspaces, sessionMeta, setSessionGroup, setSessionUnread,
+  })
   const baseRows = useMemo(
     () => deriveFlat(list, workspaces, archivedSessionIds, sessionMeta, unreadOnly),
     [list, workspaces, archivedSessionIds, sessionMeta, unreadOnly],
   )
-  // Deep-link jumps: scroll the opened session's row into view (flat rows are
-  // always rendered, so this resolves on the first tick).
-  useEffect(() => {
-    const id = list.current
-    if (id === undefined) return
-    let tries = 0
-    const timer = window.setInterval(() => {
-      const row = document.querySelector(`[data-session-id="${id}"]`)
-      if (row !== null) {
-        row.scrollIntoView({ block: 'nearest' })
-        window.clearInterval(timer)
-        return
-      }
-      tries += 1
-      if (tries >= 10) window.clearInterval(timer)
-    }, 100)
-    return () => { window.clearInterval(timer) }
-  }, [list.current])
+  useRevealSession(list.current)
   const sessionIds = useMemo(() => baseRows.map(row => row.id), [baseRows])
   const previousOrderBy = useRef(orderBy)
   useEffect(() => {
@@ -923,28 +885,11 @@ function FlatList({
               node={node}
               currentId={list.current}
               now={now}
-              onOpen={openSession}
+              {...rowActions(node, batchSelection, visibleSessionIds)}
               onRename={onSessionRename}
               onFork={forkSession}
               onArchive={onSessionArchive}
               onEditGroup={onEditGroup}
-              onNewSession={node.workspaceId === undefined
-                ? undefined
-                : () => {
-                  // Closure narrowing guard (same as SessionTree).
-                  const workspaceId = node.workspaceId as WorkspaceId
-                  inheritGroup(workspaceId, node.group)
-                  startSession(workspaceId)
-                }}
-              onToggleUnread={() => { toggleUnread(node.id) }}
-              selection={batchSelection === undefined || node.blank
-                ? undefined
-                : {
-                  checked: batchSelection.selectedIds.includes(node.id),
-                  onToggle: (checked, shiftKey) => {
-                    batchSelection.onToggle(node.id, checked, shiftKey, visibleSessionIds)
-                  },
-                }}
               flat
               drag={batchSelection === undefined ? {
                 start: () => {

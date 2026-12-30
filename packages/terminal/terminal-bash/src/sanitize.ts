@@ -14,6 +14,8 @@ export interface SanitizedChunk {
   prompt: boolean
   /** Printable text after the latest owned marker in this chunk. */
   promptTail?: string
+  /** Exact terminal cursor-position query outside OSC strings, including split CSI. */
+  cursorQuery?: true
 }
 
 /**
@@ -39,6 +41,7 @@ export class TerminalSanitizer {
     this.pending += this.discardPrefix(chunk)
     let text = ''
     let prompt = false
+    let cursorQuery = false
     let includePromptTail = this.trackingPromptTail
     let promptTail = ''
     let index = 0
@@ -92,6 +95,7 @@ export class TerminalSanitizer {
           index = escape
           break
         }
+        if (this.pending.slice(escape + 2, end + 1) === '6n') cursorQuery = true
         index = end + 1
         continue
       }
@@ -104,6 +108,7 @@ export class TerminalSanitizer {
       text: this.normalizeText(text),
       prompt,
       ...includePromptTail ? { promptTail } : {},
+      ...cursorQuery ? { cursorQuery } : {},
     }
   }
 

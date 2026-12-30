@@ -8,8 +8,8 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { readdirSync } from 'node:fs'
-import { open, mkdir, readFile, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
+import { constants, readdirSync } from 'node:fs'
+import { open, mkdir, readdir, realpath, link, rm, stat, type FileHandle } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -96,6 +96,28 @@ interface FileRevisionIdentity {
   readonly ctimeNs: bigint
 }
 
+interface LogFence {
+  readonly dev: bigint
+  readonly ino: bigint
+  committedBytes: bigint
+}
+
+function logFence({ dev, ino, size }: FileRevisionIdentity): LogFence {
+  return { dev, ino, committedBytes: size }
+}
+
+function fenceMismatch(path: string): Error {
+  const code = 'SESSION_LOG_FENCED_MISMATCH'
+  return Object.assign(new Error(`${code}: session log identity or size changed at "${path}"`), { code })
+}
+
+function logAccessError(path: string): (error: unknown) => never {
+  return (error) => {
+    if (isENOENT(error)) throw fenceMismatch(path)
+    throw error
+  }
+}
+
 /** Build the source-qualified revision shared by full and lightweight reads. */
 function fileRevision(identity: FileRevisionIdentity): PersistenceRevision {
   return SessionPersistenceRevision([
@@ -144,6 +166,9 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
   private compression: JsonlCompression
   private coordinator: PersistenceCoordinator<JsonlTornMarker>
   private rootEncodingCheck: Promise<void> | undefined
+  // A separate inspection can read a replacement at the same path. Only the
+  // header that owns the coordinator's cursor may advance its write fence.
+  private readonly fences = new WeakMap<SessionHeader, LogFence>()
 
   constructor(ctx: Context, public config: Config) {
     super(ctx)
@@ -292,14 +317,22 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
   private async readStableFile(
     path: string,
     signal?: AbortSignal,
-  ): Promise<{ buffer: Buffer; revision: PersistenceRevision }> {
+  ): Promise<{ buffer: Buffer; revision: PersistenceRevision; fence: LogFence }> {
     for (;;) {
       signal?.throwIfAborted()
       const before = fileRevision(await stat(path, { bigint: true }))
-      const buffer = await readFile(path, { signal })
-      signal?.throwIfAborted()
-      const after = fileRevision(await stat(path, { bigint: true }))
-      if (before === after) return { buffer, revision: after }
+      const handle = await open(path, 'r')
+      try {
+        const buffer = await handle.readFile({ signal })
+        signal?.throwIfAborted()
+        const identity = await handle.stat({ bigint: true })
+        const after = fileRevision(await stat(path, { bigint: true }))
+        if (before === after && fileRevision(identity) === after) {
+          return { buffer, revision: after, fence: logFence(identity) }
+        }
+      } finally {
+        await handle.close()
+      }
     }
   }
 
@@ -312,7 +345,7 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     expectedId?: SessionId,
     signal?: AbortSignal,
   ): Promise<StoredPrefix<JsonlTornMarker>> {
-    const { buffer, revision } = await this.readStableFile(path, signal)
+    const { buffer, revision, fence } = await this.readStableFile(path, signal)
     let prefix: Omit<StoredPrefix<JsonlTornMarker>, 'revision'>
     try {
       if (this.compression === 'zstd') {
@@ -341,6 +374,7 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     signal?.throwIfAborted()
     await this.assertStoredIdentity(path, prefix.meta, expectedId, signal)
     signal?.throwIfAborted()
+    this.fences.set(prefix.meta, fence)
     return { ...prefix, revision }
   }
 
@@ -519,9 +553,9 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     const content = await this.encodeMaterialization(meta, events)
     /* v8 ignore next -- native Windows coverage exercises this platform dispatch; Linux covers the POSIX peer */
     if (process.platform === 'win32') {
-      await this.materializeWin32(project, dir, finalPath, meta.id, content)
+      this.fences.set(meta, await this.materializeWin32(project, dir, finalPath, meta.id, content))
     } else {
-      await this.materializePosix(project, dir, finalPath, meta.id, content)
+      this.fences.set(meta, await this.materializePosix(project, dir, finalPath, meta.id, content))
     }
   }
 
@@ -532,7 +566,7 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     finalPath: string,
     id: SessionId,
     content: Buffer | string,
-  ): Promise<void> {
+  ): Promise<LogFence> {
     await mkdir(this.root, { recursive: true, mode: 0o700 })
     await this.syncDirPosix(dirname(this.root))
     await mkdir(project, { recursive: true, mode: 0o700 })
@@ -540,7 +574,7 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     await mkdir(dir, { recursive: true, mode: 0o700 })
     await this.syncDirPosix(project)
     await this.rejectExistingLog(finalPath, id)
-    const tmp = await this.writeSyncedTempFile(finalPath, content)
+    const { tmp, fence } = await this.writeSyncedTempFile(finalPath, content)
     // Publish via link()+unlink(), NOT rename(): link fails with EEXIST if the
     // final path already exists, so two processes materializing the same id
     // concurrently cannot clobber each other. rename() would silently overwrite.
@@ -566,6 +600,7 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     } catch {
       /* v8 ignore next -- redundant temp link; publish already durable, rm failure is an unreachable IO edge */
     }
+    return fence
   }
   /* v8 ignore stop */
 
@@ -576,14 +611,15 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     finalPath: string,
     id: SessionId,
     content: Buffer | string,
-  ): Promise<void> {
+  ): Promise<LogFence> {
     await ensureDurableDirectoryWin32(this.root)
     await ensureDurableDirectoryWin32(project)
     await ensureDurableDirectoryWin32(dir)
     await this.rejectExistingLog(finalPath, id)
-    const tmp = await this.writeSyncedTempFile(finalPath, content)
+    const { tmp, fence } = await this.writeSyncedTempFile(finalPath, content)
     try {
       await publishNewFileWin32(tmp, finalPath)
+      return fence
     } catch (error) {
       await rm(tmp, { force: true })
       throw error
@@ -603,16 +639,16 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     }
   }
 
-  private async writeSyncedTempFile(finalPath: string, content: Buffer | string): Promise<string> {
+  private async writeSyncedTempFile(finalPath: string, content: Buffer | string): Promise<{ tmp: string; fence: LogFence }> {
     const tmp = `${finalPath}.${randomBytes(6).toString('hex')}.tmp`
     const handle = await open(tmp, 'wx', 0o600)
     try {
       await handle.writeFile(content)
       await handle.sync()
+      return { tmp, fence: logFence(await handle.stat({ bigint: true })) }
     } finally {
       await handle.close()
     }
-    return tmp
   }
 
   /** Encode the header and first batch without combining their frame boundaries. */
@@ -643,61 +679,78 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
   }
   /* v8 ignore stop */
 
-  /**
-   * Append and fsync event lines. On a partial write or sync failure, restore the
-   * previous size before rethrowing because the unchanged cursor will retry the
-   * batch; leaving partial bytes would create duplicate sequence numbers.
-   */
-  private async appendLines(meta: SessionHeader, events: readonly SessionEvent[]): Promise<void> {
-    const content = await this.encodeEventBatch(events)
+  /** Bind each descriptor to the cursor before it can modify any bytes. */
+  private async withLogHandle<T>(
+    meta: SessionHeader,
+    flags: number,
+    run: (handle: FileHandle, fence: LogFence) => Promise<T>,
+  ): Promise<T> {
     const path = logPath(this.root, meta.cwd, meta.id, this.compression)
-    const handle = await open(path, 'a')
-    let closed = false
-    const closeAppendHandle = async (): Promise<void> => {
-      if (closed) return
-      closed = true
-      await handle.close()
-    }
-
+    const fence = this.fences.get(meta)
+    if (!fence) throw fenceMismatch(path)
+    const handle = await open(path, flags).catch(logAccessError(path))
     try {
-      const { size: before } = await handle.stat()
-      try {
-        await handle.writeFile(content)
-        await handle.sync()
-      } catch (error) {
-        try {
-          await closeAppendHandle()
-          await this.rollbackAppend(path, before)
-        } catch (rollbackError) {
-          throw new AggregateError([error, rollbackError], `failed to roll back append to "${path}"`)
-        }
-        throw error
-      }
+      const { dev, ino, size } = await handle.stat({ bigint: true })
+      if (dev !== fence.dev || ino !== fence.ino || size !== fence.committedBytes) throw fenceMismatch(path)
+      return await run(handle, fence)
     } finally {
-      await closeAppendHandle()
+      await handle.close()
     }
   }
 
-  private async rollbackAppend(path: string, size: number): Promise<void> {
-    const handle = await open(path, 'r+')
-    try {
-      await handle.truncate(size)
-      await handle.sync()
-    } finally {
-      await handle.close()
+  /** Hold a truncate-capable descriptor through repair or rollback, even on Windows. */
+  private async updateLog(
+    meta: SessionHeader,
+    update: (handle: FileHandle, before: bigint) => Promise<bigint>,
+  ): Promise<void> {
+    const path = logPath(this.root, meta.cwd, meta.id, this.compression)
+    // Opening a directory for write can look like a missing log on Windows.
+    // Preserve the error domain. Only fstat on each descriptor authorizes I/O.
+    const target = await stat(path).catch(logAccessError(path))
+    if (target.isDirectory()) {
+      throw Object.assign(new Error(`EISDIR: expected a session log at "${path}"`), { code: 'EISDIR' })
     }
+    await this.withLogHandle(meta, constants.O_WRONLY, async (handle, fence) => {
+      const committedBytes = await update(handle, fence.committedBytes)
+      const published = await stat(path, { bigint: true }).catch(logAccessError(path))
+      if (published.dev !== fence.dev || published.ino !== fence.ino || published.size !== committedBytes) throw fenceMismatch(path)
+      fence.committedBytes = committedBytes
+    })
+  }
+
+  /** Windows append-only handles cannot truncate. Retain O_APPEND and never reopen a path for rollback. */
+  private async appendLines(meta: SessionHeader, events: readonly SessionEvent[]): Promise<void> {
+    const content = await this.encodeEventBatch(events)
+    await this.updateLog(meta, (rollback, before) =>
+      this.withLogHandle(meta, constants.O_WRONLY | constants.O_APPEND, async (handle) => {
+        try {
+          await handle.writeFile(content)
+          await handle.sync()
+        } catch (error) {
+          try {
+            await this.rollbackAppend(rollback, Number(before))
+          } catch (rollbackError) {
+            const path = logPath(this.root, meta.cwd, meta.id, this.compression)
+            throw new AggregateError([error, rollbackError], `failed to roll back append to "${path}"`)
+          }
+          throw error
+        }
+        return before + BigInt(Buffer.byteLength(content))
+      }))
+  }
+
+  private async rollbackAppend(handle: FileHandle, size: number): Promise<void> {
+    await handle.truncate(size)
+    await handle.sync()
   }
 
   /** Truncate the log file to `offset` bytes and fsync (discard the crash tail). */
   private async repair(meta: SessionHeader, offset: number): Promise<void> {
-    const path = logPath(this.root, meta.cwd, meta.id, this.compression)
-    await truncate(path, offset)
-    const handle = await open(path, 'r+')
-    try {
+    await this.updateLog(meta, async (handle) => {
+      await handle.truncate(offset)
       await handle.sync()
-    } finally {
-      await handle.close()
-    }
+      return BigInt(offset)
+    })
   }
 
   // --- discovery helpers ---

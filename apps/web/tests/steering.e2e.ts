@@ -345,6 +345,13 @@ describe('web e2e: empty-draft Cmd+Enter steers the whole queue', () => {
     await dock.getByText(STEER_TWO, { exact: true }).waitFor({ timeout: 10_000 })
     expect(await page.locator('[data-pending-steering]').count()).toBe(0)
 
+    // Keep the original active composer checks before the question can replace it.
+    for (const name of ['Commands', 'Access mode, current: Workspace Write',
+      'Select model, current DeepSeek-V4-Flash', 'Stop generating']) {
+      expect(await page.getByRole('button', { name, exact: true }).isVisible()).toBe(true)
+    }
+    expect(await input.getAttribute('placeholder')).toBe('Cmd/Ctrl+Enter steers all queued messages')
+
     // Empty draft + Cmd+Enter: both queued rows steer in FIFO order, the dock
     // empties, and the pending steering renders at the conversation tail.
     await input.press('Meta+Enter')
@@ -357,13 +364,16 @@ describe('web e2e: empty-draft Cmd+Enter steers the whole queue', () => {
     // for the block to settle so the mid snapshot does not race its transient
     // visually-hidden Running label while the question keeps the turn open.
     await page.locator('[data-variant="think"][data-state="ok"]').first().waitFor({ timeout: 10_000 })
+    // Snapshot the durable waiting state, after the question replaces the
+    // draft, so a slow browser and a fast one assert the same two messages.
+    const composer = page.locator('[data-question-key]')
+    await composer.getByRole('radio', { name: 'Yes' }).waitFor({ timeout: 30_000 })
+    expect(await page.locator('[data-pending-steering]').count()).toBe(2)
     const mid = await captureStableAria(page, '[class*="centerCol"]', scaffold.workspaceCwd)
     await compareOrRefreshGolden(STEER_ALL_MID, mid, MODE)
 
     // Answer the question; the step closes, the loop drains both steerings
     // into one next-step request, and the final reply obeys both markers.
-    const composer = page.locator('[data-question-key]')
-    await composer.waitFor({ timeout: 30_000 })
     await composer.getByRole('radio', { name: 'Yes' }).click()
     await composer.getByRole('radio', { name: 'Yes' }).press('Enter')
     await settled

@@ -463,6 +463,8 @@ describe('workspace browser rows', () => {
     fireEvent.click(screen.getByRole('button', { name: '归档会话' }))
     expect(onArchive).not.toHaveBeenCalled()
     const armed = screen.getByRole('button', { name: '确认归档' })
+    fireEvent.keyDown(armed, { key: 'Tab' })
+    expect(screen.getByRole('button', { name: '确认归档' })).toBe(armed)
     fireEvent.blur(armed)
     expect(screen.getByRole('button', { name: '归档会话' })).toBeTruthy()
 
@@ -685,6 +687,18 @@ describe('workspace browser rows', () => {
     expect(active.hover).toHaveBeenCalledWith('after')
     fireDrag(screen.getByRole('treeitem'), 'drop', 130)
     expect(active.drop).toHaveBeenCalledWith('after')
+
+    const on = dragProps({ active: true, marker: 'on' })
+    rerender(
+      <SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()}
+        onRename={vi.fn()} onFork={vi.fn()} onArchive={vi.fn()}
+        onEditGroup={vi.fn()} drag={on} t={t} />,
+    )
+    const target = screen.getByRole('treeitem')
+    expect(target.className).toMatch(/dropOn/)
+    target.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0)
+    fireDrag(target, 'dragOver', 0)
+    expect(on.hover).toHaveBeenCalledWith('on')
 
     const after = dragProps({ active: true, marker: 'after' })
     rerender(
