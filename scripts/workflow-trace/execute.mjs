@@ -39,14 +39,20 @@ function validateInput(owner, item, stream) {
     && fields(params.contentBlocks[0], 'type text').type === 'text' && text(params.contentBlocks[0].text)
     && origin.kind === workflow && origin.workflowInstanceId === root[2] && isId(origin.nodeVisitId)
     && /^wfeat-[a-f0-9]{24}$/.test(origin.attemptId))
-  if (stream.continuation) {
-    const key = origin.nodeVisitId + (owner.parked ? '#gen2' : '')
-    requireFact(body.operationId === origin.attemptId && origin.attemptId === 'wfeat-' + digest(Buffer.from(key)).slice(0, 24))
-  }
+  const continuation = stream.continuation && owner.parked.has(stream)
+  const key = origin.nodeVisitId + (continuation ? '#gen2' : '')
+  requireFact(body.operationId === origin.attemptId && origin.attemptId === 'wfeat-' + digest(Buffer.from(key)).slice(0, 24))
+  requireFact(owner.used.has(origin.nodeVisitId) === continuation)
+  owner.used.add(origin.nodeVisitId)
   fields(transition, 'workflowInstanceId transitionDefinitionId expectedWorkflowStateVersion submissionPayload')
+  if (config.profile === 'author-return' && owner.index === 0) owner.initialVisit = origin.nodeVisitId
+  const submission = config.profile === 'author-return' && owner.index === 4
+    ? { rootCauseNodeVisitId: owner.initialVisit, reasonCode: 'NEEDS_REVISION', reason: 'synthetic review' }
+    : { result: 'ok' }
   requireFact(transition.workflowInstanceId === root[2] && isId(transition.transitionDefinitionId)
     && Number.isSafeInteger(transition.expectedWorkflowStateVersion) && transition.expectedWorkflowStateVersion > 0
-    && equal(transition.submissionPayload, { result: 'ok' }))
+    && equal(transition.submissionPayload, submission))
+  if (config.profile) requireFact(transition.expectedWorkflowStateVersion === owner.index + 1)
   inspect(encode({ agentId, params, transition }), config.modelKey)
   for (const id of [body.launchId, body.invocationId, hash(body.senderKey), params.turnExecutionId, origin.attemptId]) {
     requireFact(!owner.used.has(id))
@@ -62,19 +68,21 @@ class Run {
     this.stream = stream
     this.input = input
     this.params = input.params
-    const previous = owner.parked?.input
+    const previous = owner.parked.get(stream)?.input
     this.defer = stream.continuation && !previous
+    this.keep = stream.visits.at(-1) > owner.index + 1
     this.offset = stream.events.length
     if (previous) {
       const before = previous.params.messageOrigin
       const after = input.params.messageOrigin
-      requireFact(stream.continuation && this.offset > 0 && previous.agentId === input.agentId
-        && before.workflowInstanceId === after.workflowInstanceId && before.nodeVisitId === after.nodeVisitId
+      requireFact(this.offset > 0 && previous.agentId === input.agentId
+        && before.workflowInstanceId === after.workflowInstanceId && stream.continuation === (before.nodeVisitId === after.nodeVisitId)
         && before.attemptId !== after.attemptId && previous.params.turnExecutionId !== input.params.turnExecutionId
-        && equal(previous.transition, input.transition) && previous.params.cwd === input.params.cwd
-        && stream.events.at(-1).type === 'turn/end' && stream.events.at(-1).data.turn === 1)
+        && (!stream.continuation || equal(previous.transition, input.transition)) && previous.params.cwd === input.params.cwd
+        && stream.events.at(-1).type === 'turn/end' && stream.events.at(-1).data.turn === stream.turn)
       stream.nextTurn()
     } else requireFact(!this.offset)
+    requireFact(stream.visits[stream.turn - 1] === owner.index + 1)
     this.phase = previous ? 'READY' : 'RESERVED'
     this.attempts = []
     this.signal = AbortSignal.any([owner.abort.signal, AbortSignal.timeout(150000)])
@@ -240,14 +248,14 @@ class Run {
     const last = this.stream.events.findLast(e => e.type === 'assistant/message').data.message
     requireFact(this.phase === 'DONE' && result.messageId === this.messageId
       && text(result.reply) && result.reply === last.content.map(block => block.text).join(''))
-    requireFact(this.defer === !exit)
+    requireFact(this.keep === !exit)
     if (exit) this.stream.write('SESSION', 'CLOSE', { eventType: null, messageIds: [] },
       encode({ ...exit, process: this.stream.process, replyDigest: digest(Buffer.from(result.reply)) }), 'OK')
     const receipt = {
       ...result, turnExecutionId: params.turnExecutionId, agentId, sessionId: 'main', trajectoryEpoch: this.stream.epoch,
     }
     this.transfer('SETTLE', handoff, receipt, 'OK')
-    if (this.defer) {
+    if (this.keep) {
       this.owner.control.commit({ kind: 'IDLE', streamId: this.stream.streamId, messageId: this.messageId,
         worker: this.stream.process, prefix: this.stream.prefix() })
     } else this.owner.control.commit({ kind: 'CLOSED', streamId: this.stream.streamId, digest: hash(this.stream.verify()) })
@@ -260,24 +268,24 @@ export async function dispatch(owner, input, stream) {
   run.check()
   const { agentId, params, transition } = input
   const { coreRoot, model, baseURL } = owner.config
-  const session = owner.parked?.session ?? workerSession(owner, stream)
-  const resumed = Boolean(owner.parked)
-  owner.parked = null
+  const session = owner.parked.get(stream)?.session ?? workerSession(owner, stream)
+  const resumed = owner.parked.has(stream)
+  owner.parked.delete(stream)
   try {
     const payload = { agentId, params, transition }
     const result = resumed
       ? await session.request(run, 'resume', payload)
       : await session.request(run, 'run', { ...payload, coreRoot, deps: dependencies(), model, baseURL,
-        sessionRoot: stream.sessionRoot, assignment: session.assignment, defer: run.defer })
-    if (run.defer) {
+        sessionRoot: stream.sessionRoot, assignment: session.assignment, defer: run.defer, visits: stream.visits })
+    if (run.keep) {
       const receipt = run.finish(result)
-      owner.parked = { session, input }
+      owner.parked.set(stream, { session, input })
       return receipt
     }
     const status = await session.close()
     owner.control.commit({ kind: 'EXITED', streamId: stream.streamId, worker: stream.process, ...status })
     return run.finish(result, status)
   } finally {
-    if (!owner.parked) await session.stop()
+    if (!owner.parked.has(stream)) await session.stop()
   }
 }

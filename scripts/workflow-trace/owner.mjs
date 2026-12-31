@@ -17,7 +17,9 @@ const configKeys = 'root domainId coreRoot buildDigest store agents model baseUR
 const grantKeys = 'tenantId environmentId actorPrincipalId clientId sourceClientId agentId recipient channelId purpose runId view authEpoch'
 
 function install(cfg) {
-  fields(cfg, configKeys + (cfg.continuation === 'WEC1-004' ? ' continuation' : ''))
+  const five = cfg.profile === 'podcast-five'
+  const pair = ['author-review', 'author-return'].includes(cfg.profile)
+  fields(cfg, configKeys + (five || pair ? ' profile' : cfg.continuation === 'WEC1-004' ? ' continuation' : ''))
   const { root, domainId, agents, context, model, modelKey, baseURL, coreRoot, expiresAt, coreKeys, store } = cfg
   live(expiresAt)
   requireFact(Array.isArray(root) && root.length === 4 && root.every(text) && isId(root[2]) && ordinal(root[3])
@@ -25,10 +27,17 @@ function install(cfg) {
   fields(context, grantKeys + (Object.hasOwn(context, 'deliveryId') ? ' deliveryId' : ''))
   requireFact(context.tenantId === root[0] && context.environmentId === root[1] && context.view === 'FULL'
     && Object.keys(context).every(k => text(context[k]) || (k === 'agentId' && context[k] === null)))
-  requireFact(Array.isArray(agents) && agents.length === 2 && distinct(agents.map(a => a.agentId))
+  if (five || pair) {
+    requireFact(isId(context.runId) && root[0] === 'lab-' + context.runId
+      && root[1].startsWith('isolated-') && isId(root[1].slice('isolated-'.length)) && root[3] === '1'
+      && context.purpose === 'workflow-debug' && context.recipient === 'managed-reader')
+  }
+  requireFact(Array.isArray(agents) && agents.length === (five ? 5 : 2) && distinct(agents.map(a => a.agentId))
     && distinct(agents.map(a => a.principalId)))
   for (const item of agents) {
     fields(item, 'agentId principalId cwd home')
+    if (five || pair) requireFact(isId(item.principalId) && item.principalId !== context.actorPrincipalId
+      && item.agentId !== context.agentId)
     requireFact(/^agt_[A-Za-z0-9_-]+$/.test(item.agentId) && text(item.principalId)
       && realpathSync(item.cwd) === item.cwd && readdirSync(item.cwd).length === 0)
   }
@@ -51,12 +60,12 @@ function install(cfg) {
   return { config: { ...cfg, ca }, keys }
 }
 
-const owner = { state: 'COLD', used: new Set(), abort: new AbortController(), active: () => peer.active() }
+const owner = { state: 'COLD', parked: new Map(), used: new Set(), abort: new AbortController(), active: () => peer.active() }
 const stop = async () => {
   if (owner.state === 'CLOSED') return
   owner.abort.abort()
   owner.state = 'CLOSED'
-  await owner.parked?.session.stop()
+  await Promise.all([...owner.parked.values()].map(item => item.session.stop()))
   for (const record of [...(owner.streams ?? []).flatMap(s => [s.log, s.transport]), owner.control, owner.custody, owner.audit]) {
     record?.close()
   }
@@ -83,6 +92,11 @@ function start(cfg) {
   owner.custody = new Journal(join(store, 'checkpoint.ndjson'))
   owner.audit = new Journal(join(store, 'audit.ndjson'))
   owner.streams = agents.map(a => new Stream(config, a))
+  const slots = config.profile === 'author-review' ? [0, 0, 0, 0, 1]
+    : config.profile === 'author-return' ? [0, 0, 0, 0, 1, 0]
+    : config.continuation ? [0, 0, 1] : owner.streams.map((_, i) => i)
+  owner.schedule = slots.map(i => owner.streams[i])
+  for (const s of owner.streams) s.visits = owner.schedule.flatMap((v, i) => v === s ? [i + 1] : [])
   const workers = owner.streams.map(stream => stream.worker)
   const ownerGeneration = randomUUID()
   requireFact(distinct(workers.map(worker => worker.workerId)))
@@ -91,6 +105,7 @@ function start(cfg) {
     producers: owner.streams.map(s => s.producer) }
   owner.catalog = catalog
   owner.control.commit({
+    ...(config.profile ? { profile: config.profile } : {}),
     kind: 'OPEN', buildDigest, root: config.root, catalog, bind: hash(config.context),
     workers, ownerGeneration, ownerPid: process.pid,
     agents: agents.map((a, i) => [a.agentId, a.principalId, owner.streams[i].epoch]),
@@ -108,17 +123,17 @@ function start(cfg) {
 }
 
 async function prompt(input) {
-  requireFact(owner.state === 'OPEN' && owner.index < owner.streams.length)
+  requireFact(owner.state === 'OPEN' && owner.index < owner.schedule.length)
   owner.state = 'RUNNING'
   try {
-    const result = await dispatch(owner, input, owner.streams[owner.index])
-    if (!owner.parked) owner.index++
+    const result = await dispatch(owner, input, owner.schedule[owner.index])
+    owner.index++
     owner.state = 'OPEN'
     return result
   } catch (error) {
     if (!owner.abort.signal.aborted) {
       owner.state = 'FAULT'
-      owner.control.commit({ kind: 'UNRESOLVED', streamId: owner.streams[owner.index].streamId })
+      owner.control.commit({ kind: 'UNRESOLVED', streamId: owner.schedule[owner.index].streamId })
     }
     throw error
   }
@@ -128,35 +143,47 @@ function census() {
   const control = owner.control.read()
   requireFact(owner.config.buildDigest === measureBuild(owner.config.coreRoot))
   const [open] = control
-  const extra = owner.config.continuation ? 3 : 0
-  requireFact(control.length === 1 + 6 * owner.streams.length + extra && open.kind === 'OPEN'
+  requireFact(open.kind === 'OPEN' && open.profile === owner.config.profile
     && open.ownerGeneration === owner.ownerGeneration && open.ownerPid === process.pid
     && equal(open.workers, owner.streams.map(s => s.worker)))
-  const streams = owner.streams.map((s, index) => {
-    const rows = control.filter(row => row.streamId === s.streamId)
-    const snapshot = s.verify()
-    const expected = s.continuation
-      ? 'RESERVED,SPAWNED,READY,MINT,IDLE,RESERVED,MINT,EXITED,CLOSED'
-      : 'RESERVED,SPAWNED,READY,MINT,EXITED,CLOSED'
-    const offset = 1 + index * 6 + (index ? extra : 0)
-    requireFact(rows.map(row => row.kind).join(',') === expected
-      && rows.every((row, i) => row === control[offset + i]) && equal(rows[0].worker, open.workers[index])
-      && [rows[1], rows[2], rows.at(-2)].every(row => equal(row.worker, s.process))
-      && equal(s.process, { ...rows[0].worker, pid: snapshot.pid, ownerPid: process.pid, ownerGeneration: open.ownerGeneration })
-      && rows.at(-2).exitCode === 0 && rows.at(-2).signal === null && rows.at(-1).digest === hash(snapshot))
-    const received = s.log.read().filter(e => e.kind === 'TRANSFER' && e.stage === 'RECEIVE')
-    requireFact(equal(received.map(e => e.handoff), rows.filter(r => r.kind === 'RESERVED').map(r => r.handoff))
-      && equal(received.map(e => e.native.messageId), rows.filter(r => r.kind === 'MINT').map(r => r.messageId)))
-    if (s.continuation) requireFact(equal(rows[4].worker, s.process) && equal(rows[5].worker, s.worker)
-      && rows[4].messageId === rows[3].messageId && rows[4].messageId !== rows[6].messageId
-      && equal(rows[4].prefix, s.idlePrefix))
-    return snapshot
-  })
+  const streams = owner.streams.map(s => s.verify())
+  const deliveries = owner.streams.map(s => s.log.read().filter(e => e.kind === 'TRANSFER' && e.stage === 'RECEIVE'))
+  let cursor = 1
+  for (const [position, stream] of owner.schedule.entries()) {
+    const index = owner.streams.indexOf(stream)
+    const turn = stream.visits.indexOf(position + 1)
+    const snapshot = streams[index]
+    const received = deliveries[index][turn]
+    const take = (kind, worker) => {
+      const row = control[cursor++]
+      requireFact(row.kind === kind && row.streamId === stream.streamId && (!worker || equal(row.worker, worker)))
+      return row
+    }
+    const reservation = take('RESERVED', open.workers[index])
+    requireFact(equal(reservation.handoff, received.handoff))
+    if (turn === 0) {
+      requireFact(equal(stream.process, { ...open.workers[index], pid: snapshot.pid,
+        ownerPid: process.pid, ownerGeneration: open.ownerGeneration }))
+      take('SPAWNED', stream.process)
+      take('READY', stream.process)
+    }
+    const mint = take('MINT')
+    requireFact(mint.messageId === received.native.messageId)
+    if (turn + 1 < stream.visits.length) {
+      const idle = take('IDLE', stream.process)
+      requireFact(idle.messageId === mint.messageId && equal(idle.prefix, stream.idlePrefixes[turn])
+        && idle.messageId !== deliveries[index][turn + 1].native.messageId)
+    } else {
+      const exit = take('EXITED', stream.process)
+      requireFact(exit.exitCode === 0 && exit.signal === null && take('CLOSED').digest === hash(snapshot))
+    }
+  }
+  requireFact(control.length === cursor)
   return { streams, checkpointDigest: hash([owner.catalog, control, streams]) }
 }
 
 function drain() {
-  requireFact(owner.state === 'OPEN' && owner.index === owner.streams.length)
+  requireFact(owner.state === 'OPEN' && owner.index === owner.schedule.length && !owner.parked.size)
   owner.state = 'DRAINING'
   const { checkpointDigest } = census()
   owner.custody.commit({ checkpointDigest })

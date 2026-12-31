@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { installedPackages, ordinaryFiles } from './installed.mjs'
 import { digest, hash, requireFact } from './wire.mjs'
 
 const harnessRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -47,10 +48,34 @@ export function measureBuild(coreRoot) {
   for (const path of ['packages/demo-server/src', 'packages/broker/src', 'packages/agent-router/src/conversation']) {
     tree(join(coreRoot, path), coreRoot)
   }
-  for (const entry of Object.values(dependencies())) tree(dirname(entry), harnessRoot)
-  for (const entry of [workerPath, 'pnpm-lock.yaml', 'packages/bundle/base/package.json']) {
-    add(resolve(harnessRoot, entry), harnessRoot)
-  }
-  tree(join(harnessRoot, 'scripts/workflow-trace'), harnessRoot)
+  rows.push(...installedHarness())
   return hash([contract, fixture, process.versions.node, rows])
+}
+
+/**
+ * Enumerate the exact executable material for this private installation.
+ * @returns Ordered path and digest pairs for the worker, libraries and supervisor.
+ */
+export function installedHarness() {
+  const { local, external } = installedPackages(dependencies())
+  const files = new Set(['pnpm-lock.yaml', 'packages/bundle/base/package.json', 'apps/cli/package.json'])
+  const include = (dir, match) => {
+    for (const file of ordinaryFiles(resolve(harnessRoot, dir))) {
+      if (match(file)) files.add(join(dir, file))
+    }
+  }
+  const executable = name => /\.(?:[cm]?js|node|wasm|json)$/.test(name)
+  for (const pkg of local) {
+    files.add(join(pkg, 'package.json'))
+    include(join(pkg, 'lib'), executable)
+  }
+  for (const pkg of external) include(pkg, executable)
+  include('apps/cli/lib/workflow-trace', executable)
+  include('scripts/workflow-trace', name => executable(name) && !name.endsWith('.test.mjs'))
+  requireFact(files.has(relative(harnessRoot, workerPath)), 'MISSING_WORKER')
+  return [...files].sort().map(name => {
+    const path = resolve(harnessRoot, name)
+    requireFact(realpathSync(path) === path)
+    return [name, digest(readFileSync(path))]
+  })
 }

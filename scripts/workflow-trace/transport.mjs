@@ -95,6 +95,35 @@ function post(config, payload, signal) {
   })
 }
 
+// Reconstruct only the admitted text and transition vocabulary from the independently flushed native rows.
+function history(events) {
+  const header = events.find(e => e.type === 'request/header').data.header
+  const messages = [{ role: 'system', content: header.system }]
+  for (const { type, data } of events) {
+    if (type === 'user/message') {
+      requireFact(data.content.length === 1 && data.content[0].type === 'text')
+      messages.push({ role: 'user', content: data.content[0].text })
+    }
+    if (type === 'assistant/message') {
+      const { content } = data.message
+      requireFact(content.every(b => b.type === 'text' || b.type === 'tool-call'))
+      const calls = content.filter(b => b.type === 'tool-call')
+      const value = { role: 'assistant', content: content.filter(b => b.type === 'text').map(b => b.text).join('') }
+      if (calls.length) value.tool_calls = calls.map(b => ({
+        id: b.id, type: 'function', function: { name: b.name, arguments: b.arguments },
+      }))
+      messages.push(value)
+    }
+    if (type === 'tool/result') {
+      const [block] = data.message.content
+      requireFact(data.message.content.length === 1 && block.type === 'tool-result' && !block.isError
+        && block.content.every(b => b.type === 'text'))
+      messages.push({ role: 'tool', tool_call_id: block.toolCallId, content: block.content.map(b => b.text).join('') })
+    }
+  }
+  return messages
+}
+
 export async function model(run, requestBody) {
   const { stream, config, params } = run
   const { step } = stream
@@ -105,12 +134,11 @@ export async function model(run, requestBody) {
     && doc.messages.some(m => m.role === 'user' && m.content === params.contentBlocks[0].text), 'ROUTE')
   const earlier = run.attempts.filter(attempt => attempt.step === step)
   requireFact(earlier.length < 2 && (!earlier.length || earlier.at(-1).status === 503))
-  if (step === '2') {
-    const result = stream.events.findLast(e => e.type === 'tool/result')?.data.message.content[0]
-    requireFact(result && doc.messages.some(m => m.role === 'tool' && m.tool_call_id === result.toolCallId
-      && m.content === result.content.map(block => block.text).join('')), 'PRESENTATION')
-  } else requireFact(step === '1' && !doc.messages.some(m => m.role === 'tool'))
-  const attempt = { step, invocationId: randomUUID(), status: null }
+  requireFact((step === '1' || step === '2') && equal(doc.messages, history(stream.events))
+    && doc.messages.at(-1).role === (step === '1' ? 'user' : 'tool')
+    && doc.messages.findLast(m => m.role === 'user').content === params.contentBlocks[0].text
+    && (!earlier.length || earlier[0].bytes.equals(payload)), 'HISTORY')
+  const attempt = { step, bytes: payload, invocationId: randomUUID(), status: null }
   run.attempts.push(attempt)
   const facts = {
     provider: 'deepseek-official', model: config.model, attemptOrdinal: String(earlier.length + 1),
@@ -158,6 +186,7 @@ export async function model(run, requestBody) {
     stream.write('MODEL', 'SETTLE', facts, encode({ ...result, eof: true, byteLength: String(total) }), status === 200 ? 'OK' : 'ERROR')
     if (call) {
       requireFact(text(call.id) && text(call.args) && call.name === 'workflow_execute' && !run.callId)
+      if (stream.visits.length > 2) requireFact(!stream.events.some(e => e.type === 'tool/call' && e.data.callId === call.id))
       run.callId = call.id
       run.arguments = call.args
       run.toolInvocationId = randomUUID()

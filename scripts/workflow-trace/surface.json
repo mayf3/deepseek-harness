@@ -1,0 +1,137 @@
+{
+  "reason": "CTR-DSH-014 first inventory on 239095672 after the JSONL write fencing change. Include the private author and reviewer profiles, all resolved workspace libraries, build inputs and regression checks. External packages use the frozen lockfile and host-specific installation digest.",
+  "sources": {
+    "build": {
+      "files": 10,
+      "sha256": "4727f6b32d746b283dd51a8d74fa4a504a0d1774e650a065295d8b182689b7c0"
+    },
+    "review": {
+      "files": 4,
+      "sha256": "f9162cb4e825b75a7e2995cb572350855bdadece55d0a5ee7bb0944cbb7b0be3"
+    },
+    "worker": {
+      "files": 1,
+      "sha256": "6272763f65ad8bba7d8fba260dad2c21c724c08ce0e3886a2015ff4a15ed8650"
+    },
+    "supervisor": {
+      "files": 16,
+      "sha256": "47c278e7b161f054cf3ec4b12e546dcc0925263f49cffdc876999cf78a3b5d39"
+    },
+    "packages/attachment/attachment": {
+      "files": 8,
+      "sha256": "436d7d03731b6edcb94cc71decea1bf08b356e53e0b55370472843ff1ed89889"
+    },
+    "packages/code-runtime/code-runtime": {
+      "files": 5,
+      "sha256": "426017bb37b7cb692a3e8ea53133de00469f8c268699059ec0be39b7953e39b2"
+    },
+    "packages/core/agent": {
+      "files": 11,
+      "sha256": "ae33436dc2aefd7ce51b775305a43d363927b724e1e30a10f0a1cb5165413022"
+    },
+    "packages/core/agent-loop": {
+      "files": 9,
+      "sha256": "2bb5fbb07fd6139d52b754a3a66032621e08eff8e640082caf4ac9b2276b5167"
+    },
+    "packages/core/scope": {
+      "files": 7,
+      "sha256": "eec8fdca3db7b9b31d967bc0b1a255266cb6329767d925f25ab4f9a41378e72f"
+    },
+    "packages/core/session": {
+      "files": 13,
+      "sha256": "32c532ca9efe2ff7efdb0cbca229d7d5e0c5d75085d1ca59ded21c5e1d8fddb8"
+    },
+    "packages/core/system-prompt": {
+      "files": 4,
+      "sha256": "cda563d9593f14cea173e5608ae0981c814398aa3430e886abc3f8b04be45ca3"
+    },
+    "packages/core/tools": {
+      "files": 13,
+      "sha256": "8c7155be84182ba0a9eadb981dafd6cc2954d1f3ec89cac5c93ca696d2ad7d04"
+    },
+    "packages/credentials/credentials": {
+      "files": 5,
+      "sha256": "4651ec777960d20b7e5205b815bb867f3aaece299b372b82dc941d29bfb360eb"
+    },
+    "packages/identity/anonymous-user-id": {
+      "files": 4,
+      "sha256": "1ea0b7bc6267b0b1ff0fb57755ef82ced5ec4443a3e60dac186cc507466d1ed0"
+    },
+    "packages/interaction/user-approval": {
+      "files": 6,
+      "sha256": "ffd6b4c1b6a54aa660be4fad64c6abf90a8c361168bd576fcbb86df0e9879a26"
+    },
+    "packages/llm/llm": {
+      "files": 16,
+      "sha256": "88fed058d10ee0172bc52f26267742a7c6b671c41f14004905f50dc6d034077a"
+    },
+    "packages/llm/llm-deepseek": {
+      "files": 9,
+      "sha256": "e9d16f7239ae7e0ba4c37452ee4726a539a9862273c6d74cfd4272dd4c1c5006"
+    },
+    "packages/llm/llm-retry": {
+      "files": 8,
+      "sha256": "e1c5ae510b12e0a5835239a3700b5c6ad815c222b49c42e1f4bfc5566ebe0f62"
+    },
+    "packages/runtime-diagnostics/invariants": {
+      "files": 4,
+      "sha256": "a75900c7f00be2e827f5827af7f2e591b4ea9715c81a6270a9b17fbeac05013b"
+    },
+    "packages/session/session-persistence": {
+      "files": 8,
+      "sha256": "ffa7c76a48c1e1cf319078178af8ab797cb87008fa63aa9ec1dfce658f029e41"
+    },
+    "packages/session/session-persistence-jsonl": {
+      "files": 9,
+      "sha256": "d453c0e49eb2bd4210d936ef2f62ea2b7e80b1fc7cb42e022a8ebe74bf7430cb"
+    },
+    "packages/settings/settings": {
+      "files": 7,
+      "sha256": "53babb914b8eb0c2451becee355aaa02f808042164138646901380a59701af6f"
+    },
+    "packages/typert/generator": {
+      "files": 11,
+      "sha256": "bdc4b524cff6cab3f984efcda02f7c9f1f68ca5da713a7a0aec8bfb09a896bb8"
+    },
+    "packages/typert/protocol": {
+      "files": 5,
+      "sha256": "1a2705423216ebb57a23d62c4ee63540bbe81b01bf9fd84505068f39044d6b97"
+    },
+    "packages/util/brand": {
+      "files": 4,
+      "sha256": "7e0ec1206c4d36e362bcebd6f9352a9f5aab5c489f98923e33ea7a479ff872d4"
+    },
+    "packages/util/home-paths": {
+      "files": 4,
+      "sha256": "984c607f4e84280852b4ae42fff37802bd1efca7bfb538f124cb3c1a998f1d20"
+    },
+    "packages/util/launch-environment": {
+      "files": 4,
+      "sha256": "8741fe63a84ce99156d36973637f521ac3121732a08b6d225f4d335c9333a3a0"
+    },
+    "packages/util/timeout": {
+      "files": 4,
+      "sha256": "1b557cc56815376c25c4ecbda3d2c1a2c7c021abb1bf48d05b385f7f2b7a50e4"
+    },
+    "vendor/cordis": {
+      "files": 12,
+      "sha256": "eedcdacbf0316354c897c37bfa71a73e988252fe93baeb496146b9c2b75858d8"
+    },
+    "vendor/cosmokit": {
+      "files": 8,
+      "sha256": "0a7c0caa419a2bed0426c835812fc75463ee1f68b4c780ba92052b93c1eb86ad"
+    },
+    "vendor/include": {
+      "files": 3,
+      "sha256": "f8750810797954ecd79752b0ab8b34a2a89bb329cbd2ce27c2bc06d3652e1933"
+    },
+    "vendor/loader": {
+      "files": 10,
+      "sha256": "ab356e8b4626049f38df9cea0df8b3d5bab409fec56507563a2539c37d87b0d5"
+    },
+    "vendor/schemastery": {
+      "files": 4,
+      "sha256": "60519d8bc4ee9c3413a1877be47f22357124c2ad9715f4b4ed15d592d5200d98"
+    }
+  }
+}
