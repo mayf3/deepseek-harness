@@ -262,6 +262,10 @@ jobs:
       - name: Run compatibility, snapshot, and artifact gates
         run: pnpm run check:ci:consumers
 
+      - name: Check private workflow capture against the installed Host
+        run: |
+          node scripts/workflow-trace/build.mjs
+          node --test scripts/workflow-trace/surface.test.mjs
 
   node-compat:
     if: github.event_name == 'pull_request'

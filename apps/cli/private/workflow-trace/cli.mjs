@@ -1,4 +1,4 @@
-/** One live main session. A registered read-only first turn may wait for one independently admitted continuation. */
+/** One live main session. Only separately admitted prompts may continue a parked worker. */
 import { randomUUID } from 'node:crypto'
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -24,15 +24,15 @@ const control = channel(inherited(), {
     const resume = continueMain
     continueMain = undefined
     const result = await resume(input)
-    finished = true
+    finished = !continueMain
     return result
   },
 }, () => { process.exitCode = finished ? 0 : 1 })
 process.umask(0o077)
 
 async function execute(config) {
-  const { coreRoot, deps, agentId, transition, model, baseURL, sessionRoot, assignment } = config
-  let params = config.params
+  const { coreRoot, deps, agentId, visits, model, baseURL, sessionRoot, assignment } = config
+  let { params, transition } = config
   let turn = 1
   const deferred = () => config.defer && turn === 1
   requireFact(process.env.DSH_AGENT_ID === agentId && process.cwd() === params.cwd && params.sessionId === 'main')
@@ -247,8 +247,9 @@ async function execute(config) {
       requireFact(reply.length > 0)
       return { messageId: receipt.messageId, reply }
     }
-    const result = await runTurn()
-    if (deferred()) {
+    const advance = async () => {
+      const result = await runTurn()
+      if (turn === visits.length) return result
       const through = session.seq
       continueMain = async next => {
         try {
@@ -256,23 +257,34 @@ async function execute(config) {
           fields(next, 'agentId params transition')
           const before = params.messageOrigin
           const after = next.params.messageOrigin
-          requireFact(next.agentId === agentId && equal(transition, next.transition) && !toolUsed && !pending
+          requireFact(next.agentId === agentId && !pending && toolUsed === !deferred()
             && session === admittedSession && session.seq === through && next.params.sessionId === 'main'
             && next.params.cwd === settings.cwd && next.params.turnExecutionId !== params.turnExecutionId
-            && before.nodeVisitId === after.nodeVisitId && before.workflowInstanceId === after.workflowInstanceId
-            && before.attemptId !== after.attemptId)
+            && before.workflowInstanceId === after.workflowInstanceId && before.attemptId !== after.attemptId)
+          if (deferred()) {
+            requireFact(before.nodeVisitId === after.nodeVisitId && equal(transition, next.transition))
+          } else {
+            requireFact(before.nodeVisitId !== after.nodeVisitId && transition.expectedWorkflowStateVersion === visits[turn - 1]
+              && next.transition.expectedWorkflowStateVersion === visits[turn]
+              && next.transition.workflowInstanceId === transition.workflowInstanceId)
+          }
           params = next.params
+          transition = next.transition
           turn++
           receipt = minted = undefined
           mutations = 0
-          return await runTurn()
+          toolUsed = false
+          return await advance()
         } finally {
-          disposing = true
-          await ctx.fiber.dispose()
+          if (!continueMain) {
+            disposing = true
+            await ctx.fiber.dispose()
+          }
         }
       }
+      return result
     }
-    return result
+    return await advance()
   } finally {
     if (!continueMain) {
       disposing = true

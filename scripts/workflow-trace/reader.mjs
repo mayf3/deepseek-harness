@@ -77,14 +77,21 @@ function freeze(owner, request, scopeDigest, checkpointDigest, previousSealDiges
   for (const stream of streams) {
     const events = stream.log.read()
     const transfers = events.filter(e => e.kind === 'TRANSFER')
-    const deferred = stream.continuation ? 'RECEIVE,SETTLE,' : ''
-    requireFact(transfers.map(e => e.stage).join(',') === deferred + 'RECEIVE,SEND,SETTLE,SETTLE'
-      && transfers.filter(e => e.stage === 'RECEIVE').every(e => args.upstream.includes(hash(e.handoff))))
-    if (stream.continuation) requireFact(equal(transfers[0].handoff, transfers[1].handoff))
-    const [received, sent, settled, complete] = transfers.slice(-4)
-    requireFact(equal(sent.handoff, settled.handoff) && equal(complete.handoff, received.handoff)
-      && equal(sent.handoff.body.senderKey, sent.eventKey))
-    obligations.push({ launchId: sent.handoff.body.launchId, from: [root, sent.eventKey], to: null, status: 'SETTLED' })
+    let index = 0
+    for (const [turn] of stream.visits.entries()) {
+      const received = transfers[index++]
+      requireFact(received.stage === 'RECEIVE' && args.upstream.includes(hash(received.handoff)))
+      if (!stream.continuation || turn !== 0) {
+        const sent = transfers[index++]
+        const settled = transfers[index++]
+        requireFact(sent.stage === 'SEND' && settled.stage === 'SETTLE' && equal(sent.handoff, settled.handoff)
+          && equal(sent.handoff.body.senderKey, sent.eventKey))
+        obligations.push({ launchId: sent.handoff.body.launchId, from: [root, sent.eventKey], to: null, status: 'SETTLED' })
+      }
+      const complete = transfers[index++]
+      requireFact(complete.stage === 'SETTLE' && equal(complete.handoff, received.handoff))
+    }
+    requireFact(index === transfers.length)
   }
   const partitions = streams.map(stream => paginate(stream, sourceSnapshotId, pages, previousSealDigest))
   const closure = { protectedFromStart: true, admissionClosed: true, drained: true, fenced: true, checkpointDigest }
